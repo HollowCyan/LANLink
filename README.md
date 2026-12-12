@@ -23,7 +23,8 @@ LANLink 是一个 Windows 桌面工具：它把电脑的无线网卡变成独立
 
 **[LANLink v1.1.0 演示视频](docs/video/LANLink_v1.1.0.mp4)** · 时长 80 秒 · 10.4 MB · H.264/AAC
 
-> 也可从 [Releases](https://github.com/HollowCyan/LANLink/releases) 下载，或直接拖入浏览器 / B 站播放器观看。
+> 也可[从 Releases 直接下载](https://github.com/HollowCyan/LANLink/releases/download/v1.1.0/LANLink_v1.1.0.mp4)，
+> 或拖入浏览器 / B 站播放器观看。
 
 ---
 
