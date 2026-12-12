@@ -1,0 +1,1125 @@
+"""Pages shown in the LANLink main window."""
+from __future__ import annotations
+
+import io
+import time
+from typing import Optional
+
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QPixmap
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QTableWidget,
+    QTableWidgetItem,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..config import (
+    APP_AUTHOR,
+    APP_EMAIL,
+    APP_VERSION,
+    PROJECT_URL,
+    Config,
+    generate_password,
+    validate_password,
+    validate_ssid,
+)
+from ..native import AdapterInfo, ScanHost, WlanInterface
+from . import theme
+from .widgets import Card, CheckRow, CopyButton, Dot, HLine, InfoRow, Pill, SecretRow, StatusOrb, ToggleSwitch
+
+
+def _scroll(inner: QWidget) -> QScrollArea:
+    sa = QScrollArea()
+    sa.setWidgetResizable(True)
+    sa.setFrameShape(QFrame.Shape.NoFrame)
+    sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    sa.setWidget(inner)
+    return sa
+
+
+def _title_row(title: str, hint: str = "") -> QWidget:
+    w = QWidget()
+    lay = QHBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(10)
+    t = QLabel(title)
+    t.setObjectName("CardTitle")
+    lay.addWidget(t)
+    if hint:
+        h = QLabel(hint)
+        h.setObjectName("CardHint")
+        lay.addWidget(h)
+    lay.addStretch(1)
+    return w
+
+
+class Stat(QWidget):
+    def __init__(self, label: str, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(3)
+        self._label = QLabel(label)
+        self._label.setObjectName("Tiny")
+        self._value = QLabel("—")
+        self._value.setObjectName("Value")
+        lay.addWidget(self._label)
+        lay.addWidget(self._value)
+
+    def set_value(self, text: str) -> None:
+        self._value.setText(text or "—")
+
+
+class SwitchRow(QWidget):
+    def __init__(self, title: str, detail: str, checked: bool = False, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 2, 0, 2)
+        lay.setSpacing(16)
+        text = QVBoxLayout()
+        text.setSpacing(3)
+        t = QLabel(title)
+        t.setObjectName("Value")
+        d = QLabel(detail)
+        d.setObjectName("Muted")
+        d.setWordWrap(True)
+        text.addWidget(t)
+        text.addWidget(d)
+        lay.addLayout(text, 1)
+        self.switch = ToggleSwitch(checked=checked)
+        lay.addWidget(self.switch, 0, Qt.AlignmentFlag.AlignVCenter)
+
+    def value(self) -> bool:
+        return self.switch.isChecked()
+
+    def set_value(self, value: bool) -> None:
+        self.switch.setChecked(value)
+
+
+# ===========================================================================
+class DashboardPage(QWidget):
+    start_requested = Signal()
+    stop_requested = Signal()
+    refresh_requested = Signal()
+    adapter_changed = Signal(str)
+    copy_requested = Signal()
+    settings_requested = Signal()
+    recheck_requested = Signal()
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._runtime = None
+        self._loading = False
+        self._adapters: list[AdapterInfo] = []
+        self._wlan: dict[str, WlanInterface] = {}
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        inner = QWidget()
+        body = QHBoxLayout(inner)
+        body.setContentsMargins(0, 0, 6, 12)
+        body.setSpacing(18)
+        left = QVBoxLayout()
+        left.setSpacing(16)
+        right = QVBoxLayout()
+        right.setSpacing(16)
+
+        # ---- Hero -------------------------------------------------------
+        self.hero = Card(object_name="Hero")
+        h = QHBoxLayout(self.hero)
+        h.setContentsMargins(24, 20, 26, 20)
+        h.setSpacing(24)
+        self.orb = StatusOrb()
+        self.orb.clicked.connect(self._on_orb)
+        h.addWidget(self.orb, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        hv = QVBoxLayout()
+        hv.setSpacing(7)
+        pill_row = QHBoxLayout()
+        pill_row.setSpacing(8)
+        self.status_pill = Pill("已停止", "neutral")
+        self.iso_pill = Pill("纯局域网", "accent")
+        pill_row.addWidget(self.status_pill)
+        pill_row.addWidget(self.iso_pill)
+        pill_row.addStretch(1)
+        hv.addLayout(pill_row)
+
+        self.hero_title = QLabel("准备就绪")
+        self.hero_title.setObjectName("Huge")
+        hv.addWidget(self.hero_title)
+        self.hero_sub = QLabel("启动一个没有互联网的 Wi-Fi 局域网，和朋友直接联机。")
+        self.hero_sub.setObjectName("Muted")
+        self.hero_sub.setWordWrap(True)
+        hv.addWidget(self.hero_sub)
+
+        stats = QGridLayout()
+        stats.setHorizontalSpacing(24)
+        stats.setVerticalSpacing(8)
+        self.st_ssid = Stat("网络名称")
+        self.st_ip = Stat("本机地址")
+        self.st_clients = Stat("在线设备")
+        self.st_uptime = Stat("运行时间")
+        stats.addWidget(self.st_ssid, 0, 0)
+        stats.addWidget(self.st_ip, 0, 1)
+        stats.addWidget(self.st_clients, 1, 0)
+        stats.addWidget(self.st_uptime, 1, 1)
+        stats.setColumnStretch(0, 1)
+        stats.setColumnStretch(1, 1)
+        hv.addLayout(stats)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
+        self.main_btn = QPushButton("启动局域网")
+        self.main_btn.setObjectName("Primary")
+        self.main_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.main_btn.setMinimumWidth(150)
+        self.main_btn.clicked.connect(self._on_main)
+        self.copy_btn = QPushButton("复制连接信息")
+        self.copy_btn.setObjectName("Ghost")
+        self.copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copy_btn.clicked.connect(self.copy_requested)
+        btn_row.addWidget(self.main_btn)
+        btn_row.addWidget(self.copy_btn)
+        btn_row.addStretch(1)
+        hv.addLayout(btn_row)
+        h.addLayout(hv, 1)
+
+        left.addWidget(self.hero)
+
+        # ---- Adapter ----------------------------------------------------
+        adapter_card = Card()
+        av = QVBoxLayout(adapter_card)
+        av.setContentsMargins(22, 18, 22, 18)
+        av.setSpacing(10)
+        top = _title_row("无线网卡", "Wi-Fi Direct 宿主")
+        self.refresh_btn = QPushButton("刷新")
+        self.refresh_btn.setObjectName("IconButton")
+        self.refresh_btn.clicked.connect(self.refresh_requested)
+        top.layout().addWidget(self.refresh_btn)
+        av.addWidget(top)
+        self.adapter_combo = QComboBox()
+        self.adapter_combo.setMinimumHeight(38)
+        self.adapter_combo.currentIndexChanged.connect(self._combo_changed)
+        av.addWidget(self.adapter_combo)
+        self.adapter_detail = QLabel("正在检测无线网卡…")
+        self.adapter_detail.setObjectName("Muted")
+        self.adapter_detail.setWordWrap(True)
+        av.addWidget(self.adapter_detail)
+        self.adapter_note = QLabel("")
+        self.adapter_note.setObjectName("Tiny")
+        self.adapter_note.setWordWrap(True)
+        av.addWidget(self.adapter_note)
+        left.addWidget(adapter_card)
+
+        # ---- Isolation checks ------------------------------------------
+        check_card = Card()
+        cv = QVBoxLayout(check_card)
+        cv.setContentsMargins(22, 18, 22, 16)
+        cv.setSpacing(12)
+        top = _title_row("运行保障", "隔离检查与性能优化")
+        self.recheck = QPushButton("重新检测")
+        self.recheck.setObjectName("IconButton")
+        self.recheck.clicked.connect(self.recheck_requested)
+        top.layout().addWidget(self.recheck)
+        cv.addWidget(top)
+        self.chk_forward = CheckRow("IPv4 转发", "禁用后客户端无法把本机当作网关")
+        self.chk_ics = CheckRow("Internet 连接共享", "确保没有把网络连接共享给热点")
+        self.chk_fw = CheckRow("热点入站规则", "只允许热点子网访问本机")
+        self.chk_perf = CheckRow("网络性能优化", "关闭网卡省电 · 高性能电源 · TCP 调优")
+        self.chk_admin = CheckRow("管理员权限", "配置防火墙与网卡需要")
+        for row in (self.chk_forward, self.chk_ics, self.chk_fw, self.chk_perf, self.chk_admin):
+            cv.addWidget(row)
+        left.addWidget(check_card)
+        left.addStretch(1)
+
+        # ---- QR ---------------------------------------------------------
+        qr_card = Card()
+        qv = QVBoxLayout(qr_card)
+        qv.setContentsMargins(22, 18, 22, 18)
+        qv.setSpacing(12)
+        qv.addWidget(_title_row("扫码加入", "Wi-Fi 二维码"))
+        self.qr_holder = QLabel()
+        self.qr_holder.setFixedSize(206, 206)
+        self.qr_holder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.qr_holder.setStyleSheet(
+            "QLabel { background: #0b131c; border: 1px dashed #2a3d52; border-radius: 14px;"
+            " color: #5d7085; font-size: 12px; }"
+        )
+        self.qr_holder.setText("启动后生成\n连接二维码")
+        qrow = QHBoxLayout()
+        qrow.addStretch(1)
+        qrow.addWidget(self.qr_holder)
+        qrow.addStretch(1)
+        qv.addLayout(qrow)
+        qhint = QLabel("手机相机扫码即可加入（Android / iOS）")
+        qhint.setObjectName("Tiny")
+        qhint.setWordWrap(True)
+        qhint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        qv.addWidget(qhint)
+        right.addWidget(qr_card)
+
+        # ---- Connection info -------------------------------------------
+        info_card = Card()
+        iv = QVBoxLayout(info_card)
+        iv.setContentsMargins(22, 18, 22, 16)
+        iv.setSpacing(12)
+        top = _title_row("连接信息")
+        edit = QPushButton("编辑")
+        edit.setObjectName("IconButton")
+        edit.clicked.connect(self.settings_requested)
+        top.layout().addWidget(edit)
+        iv.addWidget(top)
+        self.row_ssid = InfoRow("网络名称")
+        self.row_pwd = SecretRow("密码")
+        self.row_ip = InfoRow("本机地址")
+        self.row_clients = InfoRow("在线设备", "0", copyable=False)
+        iv.addWidget(self.row_ssid)
+        iv.addWidget(self.row_pwd)
+        iv.addWidget(self.row_ip)
+        iv.addWidget(self.row_clients)
+        right.addWidget(info_card)
+
+        # ---- Hint -------------------------------------------------------
+        tip = Card(object_name="CardSoft")
+        tv = QVBoxLayout(tip)
+        tv.setContentsMargins(18, 15, 18, 15)
+        tv.setSpacing(6)
+        t = QLabel("局域网联机提示")
+        t.setObjectName("Value")
+        d = QLabel("让朋友连接上方 Wi-Fi，在游戏中选择「局域网 / LAN」模式即可。此网络没有互联网访问，也无法通过本机上网。")
+        d.setObjectName("Muted")
+        d.setWordWrap(True)
+        tv.addWidget(t)
+        tv.addWidget(d)
+        right.addWidget(tip)
+        right.addStretch(1)
+
+        body.addLayout(left, 3)
+        body.addLayout(right, 2)
+        root.addWidget(_scroll(inner))
+
+    # ------------------------------------------------------------------
+    def _on_main(self) -> None:
+        if self._runtime is None:
+            self.start_requested.emit()
+        else:
+            self.stop_requested.emit()
+
+    def _on_orb(self) -> None:
+        if not self.main_btn.isEnabled():
+            return
+        self._on_main()
+
+    def _combo_changed(self, index: int) -> None:
+        if self._loading or index < 0:
+            return
+        guid = self.adapter_combo.itemData(index) or ""
+        self.adapter_changed.emit(str(guid))
+        self._show_detail(str(guid))
+
+    def _show_detail(self, guid: str) -> None:
+        ad = next((a for a in self._adapters if a.guid == guid), None)
+        if ad is None:
+            self.adapter_detail.setText("未选择网卡")
+            return
+        w = self._wlan.get(ad.guid)
+        parts = [f"#{ad.if_index}", ad.status_text, f"MAC {ad.mac or '—'}"]
+        if ad.ipv4:
+            parts.append(f"IP {', '.join(ad.ipv4)}")
+        if w and w.ssid:
+            parts.append(f"已连接「{w.ssid}」")
+            if w.channel:
+                parts.append(f"{w.channel} 信道")
+            if w.signal:
+                parts.append(f"信号 {w.signal}%")
+        self.adapter_detail.setText("  ·  ".join(parts))
+        self.adapter_combo.setToolTip(f"{ad.name}\n{ad.description}\n{ad.guid}")
+
+    def set_adapters(self, adapters: list[AdapterInfo], wlan: dict[str, WlanInterface], selected_guid: str) -> None:
+        self._adapters = adapters
+        self._wlan = wlan
+        self._loading = True
+        self.adapter_combo.clear()
+        for a in adapters:
+            w = wlan.get(a.guid)
+            extra = ""
+            if w and w.ssid:
+                extra = f" · 已连接 {w.ssid}"
+            elif a.is_up:
+                extra = " · 已启用"
+            else:
+                extra = f" · {a.status_text}"
+            self.adapter_combo.addItem(f"{a.name} — {a.description}{extra}", a.guid)
+        if not adapters:
+            self.adapter_combo.addItem("未发现可用的无线网卡", "")
+            self.adapter_combo.setEnabled(False)
+            self.adapter_detail.setText("请确认 Wi-Fi 硬件已启用，并安装了支持 Wi-Fi Direct 的驱动。")
+            self.adapter_note.setText("")
+        else:
+            self.adapter_combo.setEnabled(self._runtime is None)
+            idx = next((i for i, a in enumerate(adapters) if a.guid == selected_guid), 0)
+            self.adapter_combo.setCurrentIndex(idx)
+            self._show_detail(adapters[idx].guid if adapters else "")
+            if len(adapters) > 1:
+                self.adapter_note.setText(
+                    "检测到多块无线网卡：启动热点时会临时停用未选中的网卡，停止后自动恢复。"
+                )
+            else:
+                self.adapter_note.setText("仅检测到 1 块可用无线网卡。")
+        self._loading = False
+        self.main_btn.setEnabled(bool(adapters))
+
+    def selected_guid(self) -> str:
+        return str(self.adapter_combo.currentData() or "")
+
+    def set_selected_guid(self, guid: str) -> None:
+        for i in range(self.adapter_combo.count()):
+            if str(self.adapter_combo.itemData(i) or "") == guid:
+                self.adapter_combo.blockSignals(True)
+                self.adapter_combo.setCurrentIndex(i)
+                self.adapter_combo.blockSignals(False)
+                self._show_detail(guid)
+                return
+
+    def set_running(self, runtime, uptime: str = "00:00:00", clients: int = 0) -> None:
+        self._runtime = runtime
+        if runtime is None:
+            self.hero.setObjectName("Hero")
+            self.hero.setStyleSheet("")
+            self.hero.style().unpolish(self.hero)
+            self.hero.style().polish(self.hero)
+            self.orb.set_running(False)
+            self.status_pill.set_kind("neutral", "已停止")
+            self.hero_title.setText("准备就绪")
+            self.hero_sub.setText("启动一个没有互联网的 Wi-Fi 局域网，和朋友直接联机。")
+            self.main_btn.setText("启动局域网")
+            self.main_btn.setObjectName("Primary")
+            self.main_btn.setEnabled(bool(self._adapters))
+            self.copy_btn.setEnabled(False)
+            self.st_ssid.set_value("—")
+            self.st_ip.set_value("—")
+            self.st_clients.set_value("0")
+            self.st_uptime.set_value("—")
+            self.row_ssid.set_value("—")
+            self.row_pwd.set_secret("")
+            self.row_ip.set_value("—")
+            self.row_clients.set_value("0")
+            self.adapter_combo.setEnabled(bool(self._adapters))
+            self.refresh_btn.setEnabled(True)
+            self.qr_holder.setPixmap(QPixmap())
+            self.set_qr(None)
+            self.main_btn.style().unpolish(self.main_btn)
+            self.main_btn.style().polish(self.main_btn)
+        else:
+            self.hero.setObjectName("HeroRunning")
+            self.hero.style().unpolish(self.hero)
+            self.hero.style().polish(self.hero)
+            self.orb.set_running(True)
+            self.status_pill.set_kind("ok", "运行中")
+            self.hero_title.setText("局域网已开启")
+            self.hero_sub.setText("朋友可以连接此 Wi-Fi 进行局域网联机。该热点不提供互联网访问。")
+            self.main_btn.setText("停止热点")
+            self.main_btn.setObjectName("Danger")
+            self.main_btn.setEnabled(True)
+            self.copy_btn.setEnabled(True)
+            self.st_ssid.set_value(runtime.ssid)
+            self.st_ip.set_value(runtime.ip)
+            self.st_clients.set_value(str(clients))
+            self.st_uptime.set_value(uptime)
+            self.row_ssid.set_value(runtime.ssid)
+            self.row_pwd.set_secret(runtime.password)
+            self.row_ip.set_value(runtime.ip)
+            self.row_clients.set_value(str(clients))
+            self.adapter_combo.setEnabled(False)
+            self.refresh_btn.setEnabled(False)
+            self.main_btn.style().unpolish(self.main_btn)
+            self.main_btn.style().polish(self.main_btn)
+
+    def set_busy(self, busy: bool, text: str = "正在启动…") -> None:
+        self.orb.set_busy(busy)
+        self.main_btn.setEnabled(not busy)
+        self.adapter_combo.setEnabled(not busy and self._runtime is None)
+        self.refresh_btn.setEnabled(not busy and self._runtime is None)
+        self.copy_btn.setEnabled(not busy and self._runtime is not None)
+        if busy:
+            self.status_pill.set_kind("blue", text.replace("…", "").replace("...", "") or "处理中")
+            self.main_btn.setText(text)
+        else:
+            self.main_btn.setText("停止热点" if self._runtime else "启动局域网")
+            if self._runtime:
+                self.status_pill.set_kind("ok", "运行中")
+            else:
+                self.status_pill.set_kind("neutral", "已停止")
+            self.adapter_combo.setEnabled(self._runtime is None)
+            self.refresh_btn.setEnabled(self._runtime is None)
+
+    def set_uptime(self, uptime: str) -> None:
+        self.st_uptime.set_value(uptime)
+
+    def set_clients(self, count: int) -> None:
+        self.st_clients.set_value(str(count))
+        self.row_clients.set_value(str(count))
+
+    def set_qr(self, pixmap: Optional[QPixmap]) -> None:
+        if pixmap is None:
+            self.qr_holder.setPixmap(QPixmap())
+            self.qr_holder.setStyleSheet(
+                "QLabel { background: #0b131c; border: 1px dashed #2a3d52; border-radius: 14px;"
+                " color: #5d7085; font-size: 12px; }"
+            )
+            self.qr_holder.setText("启动后生成\n连接二维码")
+        else:
+            self.qr_holder.setStyleSheet("QLabel { background: #ffffff; border-radius: 14px; }")
+            self.qr_holder.setText("")
+            self.qr_holder.setPixmap(pixmap)
+
+    def set_checks(
+        self,
+        forwarding: Optional[bool],
+        ics_shared: Optional[bool],
+        firewall: bool,
+        admin: bool,
+        idle: bool = False,
+        perf: Optional[tuple] = None,
+    ) -> None:
+        if idle:
+            self.chk_forward.set_state(None, "未运行", "启动热点后检查")
+            self.chk_ics.set_state(None, "未运行", "启动热点后检查")
+            self.chk_fw.set_state(None, "未运行", "启动热点后检查")
+            self.chk_perf.set_state(None, "未运行", "启动热点后自动优化网络延迟")
+            self.chk_admin.set_state(bool(admin), "管理员" if admin else "受限", "可配置防火墙与网卡" if admin else "请以管理员身份运行")
+            return
+        if perf is None:
+            self.chk_perf.set_state(None, "未启用", "可在设置中开启网络性能优化")
+        else:
+            ok, text, detail = perf
+            self.chk_perf.set_state(ok, text, detail)
+        if forwarding is None:
+            self.chk_forward.set_state(None, "未知", "未运行或无法读取接口状态")
+        elif forwarding:
+            self.chk_forward.set_state(False, "未禁用", "IPv4 转发已开启，客户端可能可以上网")
+        else:
+            self.chk_forward.set_state(True, "已禁用", "客户端无法把本机当作上网网关")
+
+        if ics_shared is None:
+            self.chk_ics.set_state(None, "未知", "无法读取 ICS 状态")
+        elif ics_shared:
+            self.chk_ics.set_state(False, "共享中", "检测到 Internet 连接共享")
+        else:
+            self.chk_ics.set_state(True, "已关闭", "Internet 连接共享未启用")
+
+        self.chk_fw.set_state(bool(firewall), "已生效" if firewall else "未生效", "仅热点子网可访问本机" if firewall else "未检测到 LANLink 入站规则")
+        self.chk_admin.set_state(bool(admin), "管理员" if admin else "受限", "可配置防火墙与网卡" if admin else "请以管理员身份运行")
+
+
+# ===========================================================================
+class DevicesPage(QWidget):
+    scan_requested = Signal()
+    auto_changed = Signal(bool)
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._running = False
+        self._ssid = ""
+        self._hosts: list[ScanHost] = []
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 6, 12)
+        root.setSpacing(16)
+
+        bar = Card()
+        bh = QHBoxLayout(bar)
+        bh.setContentsMargins(20, 14, 20, 14)
+        bh.setSpacing(12)
+        self.count_pill = Pill("0 台设备", "neutral")
+        self.scan_btn = QPushButton("扫描设备")
+        self.scan_btn.setObjectName("Primary")
+        self.scan_btn.setMinimumWidth(120)
+        self.scan_btn.clicked.connect(self.scan_requested)
+        self.auto_switch = ToggleSwitch(checked=True)
+        self.auto_switch.toggled.connect(self.auto_changed)
+        auto_label = QLabel("自动刷新")
+        auto_label.setObjectName("Muted")
+        self.last_scan = QLabel("尚未扫描")
+        self.last_scan.setObjectName("Tiny")
+        bh.addWidget(self.count_pill)
+        bh.addWidget(self.last_scan)
+        bh.addStretch(1)
+        bh.addWidget(auto_label)
+        bh.addWidget(self.auto_switch)
+        bh.addWidget(self.scan_btn)
+        root.addWidget(bar)
+
+        table_card = Card()
+        tv = QVBoxLayout(table_card)
+        tv.setContentsMargins(18, 12, 18, 14)
+        tv.setSpacing(4)
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["状态", "IP 地址", "设备名称", "MAC 地址", "延迟"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setShowGrid(False)
+        self.table.setAlternatingRowColors(True)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.table.horizontalHeader().setStretchLastSection(False)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(0, 78)
+        self.table.setColumnWidth(1, 150)
+        self.table.setColumnWidth(3, 170)
+        self.table.setColumnWidth(4, 86)
+        self.table.verticalHeader().setDefaultSectionSize(46)
+        tv.addWidget(self.table, 1)
+        self.empty = QWidget()
+        ev = QVBoxLayout(self.empty)
+        ev.setContentsMargins(24, 24, 24, 24)
+        ev.setSpacing(10)
+        ev.addStretch(1)
+        self.empty_icon = QLabel()
+        self.empty_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        from ..config import resource_path
+
+        pm = QPixmap(str(resource_path("assets/logo.png")))
+        if not pm.isNull():
+            self.empty_icon.setPixmap(
+                pm.scaled(64, 64, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            )
+        ev.addWidget(self.empty_icon)
+        self.empty_title = QLabel("等待朋友加入")
+        self.empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_title.setStyleSheet("color: #dbe7f3; font-size: 18px; font-weight: 600;")
+        ev.addWidget(self.empty_title)
+        self.empty_text = QLabel("启动局域网后，朋友连接 Wi-Fi 即可出现在这里")
+        self.empty_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_text.setWordWrap(True)
+        self.empty_text.setStyleSheet("color: #7f92a8; font-size: 13px;")
+        ev.addWidget(self.empty_text)
+        steps = QLabel("① 连接 Wi-Fi     ② 打开游戏     ③ 选择「局域网 / LAN」")
+        steps.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        steps.setStyleSheet("color: #5d7085; font-size: 12px; padding-top: 6px;")
+        ev.addWidget(steps)
+        ev.addStretch(1)
+        tv.addWidget(self.empty, 1)
+        self.table.hide()
+        root.addWidget(table_card, 1)
+
+        note = QLabel(
+            "提示：部分设备会禁用 ICMP 或 NetBIOS，可能无法被发现，但不影响实际联机。"
+        )
+        note.setObjectName("Tiny")
+        root.addWidget(note)
+
+    def set_running(self, running: bool, ssid: str = "") -> None:
+        self._running = running
+        self._ssid = ssid
+        self.scan_btn.setEnabled(running)
+        if not running:
+            self.last_scan.setText("热点未启动")
+
+    def set_auto(self, value: bool) -> None:
+        self.auto_switch.blockSignals(True)
+        self.auto_switch.setChecked(value)
+        self.auto_switch.blockSignals(False)
+
+    def auto_enabled(self) -> bool:
+        return self.auto_switch.isChecked()
+
+    def set_hosts(self, hosts: list[ScanHost], elapsed: float, when: str) -> None:
+        self._hosts = hosts
+        self.count_pill.set_kind("accent" if hosts else "neutral", f"{len(hosts)} 台设备")
+        self.last_scan.setText(f"上次扫描 {when} · {elapsed * 1000:.0f} ms")
+        self.table.setRowCount(len(hosts))
+        for r, h in enumerate(hosts):
+            status = QTableWidgetItem("● 在线")
+            status.setForeground(QColor(theme.OK))
+            name = QTableWidgetItem(h.name or "—")
+            if h.name:
+                name.setForeground(QColor(theme.TEXT))
+            else:
+                name.setForeground(QColor(theme.MUTED2))
+            mac = QTableWidgetItem(h.mac or "—")
+            mac.setForeground(QColor(theme.TEXT2))
+            rtt = QTableWidgetItem(f"{h.rtt_ms:.0f} ms" if h.rtt_ms else "—")
+            rtt.setForeground(QColor(theme.MUTED))
+            ip = QTableWidgetItem(h.ip)
+            ip.setForeground(QColor(theme.ACCENT))
+            f = ip.font()
+            f.setFamily("Cascadia Mono")
+            f.setPointSize(9)
+            for item in (status, ip, name, mac, rtt):
+                item.setFont(f)
+            self.table.setItem(r, 0, status)
+            self.table.setItem(r, 1, ip)
+            self.table.setItem(r, 2, name)
+            self.table.setItem(r, 3, mac)
+            self.table.setItem(r, 4, rtt)
+        if hosts:
+            self.table.show()
+            self.empty.hide()
+        else:
+            self.table.hide()
+            self.empty.show()
+            if self._running:
+                self.empty_title.setText("等待朋友加入")
+                self.empty_text.setText(
+                    f"让朋友连接「{self._ssid}」，然后点击「扫描设备」\n暂未发现设备，稍后会自动刷新"
+                )
+            else:
+                self.empty_title.setText("热点未启动")
+                self.empty_text.setText("启动局域网后，朋友连接 Wi-Fi 即可出现在这里")
+
+    def count(self) -> int:
+        return len(self._hosts)
+
+
+# ===========================================================================
+class SettingsPage(QWidget):
+    save_requested = Signal()
+    open_config = Signal()
+    open_logs = Signal()
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 6, 12)
+        inner = QWidget()
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(0, 0, 0, 12)
+        lay.setSpacing(16)
+        lay.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        # network card
+        c1 = Card()
+        v1 = QVBoxLayout(c1)
+        v1.setContentsMargins(22, 18, 22, 20)
+        v1.setSpacing(12)
+        v1.addWidget(_title_row("网络名称与密码", "修改后将在下次启动生效"))
+        form = QGridLayout()
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(10)
+        l1 = QLabel("网络名称 (SSID)")
+        l1.setObjectName("Muted")
+        self.ssid = QLineEdit()
+        self.ssid.setPlaceholderText("例如 LANLINK-A1B2")
+        self.ssid.setMaxLength(32)
+        l2 = QLabel("密码")
+        l2.setObjectName("Muted")
+        self.pwd = QLineEdit()
+        self.pwd.setPlaceholderText("8–63 位 ASCII 字符")
+        self.pwd.setEchoMode(QLineEdit.EchoMode.Password)
+        self.pwd.setMaxLength(63)
+        self.show_pwd = QPushButton("显示")
+        self.show_pwd.setObjectName("IconButton")
+        self.show_pwd.setCheckable(True)
+        self.show_pwd.toggled.connect(self._toggle_pwd)
+        self.gen_pwd = QPushButton("随机生成")
+        self.gen_pwd.setObjectName("Ghost")
+        self.gen_pwd.clicked.connect(self._gen)
+        rowp = QHBoxLayout()
+        rowp.setSpacing(8)
+        rowp.addWidget(self.pwd, 1)
+        rowp.addWidget(self.show_pwd)
+        rowp.addWidget(self.gen_pwd)
+        form.addWidget(l1, 0, 0)
+        form.addWidget(self.ssid, 0, 1)
+        form.addWidget(l2, 1, 0)
+        form.addLayout(rowp, 1, 1)
+        form.setColumnStretch(1, 1)
+        v1.addLayout(form)
+        self.err = QLabel("")
+        self.err.setObjectName("ErrText")
+        self.err.setVisible(False)
+        v1.addWidget(self.err)
+        lay.addWidget(c1)
+
+        # options
+        c2 = Card()
+        v2 = QVBoxLayout(c2)
+        v2.setContentsMargins(22, 18, 22, 18)
+        v2.setSpacing(12)
+        v2.addWidget(_title_row("运行选项", "在启动热点时生效"))
+        self.sw_exclusive = SwitchRow("独占无线网卡", "多块无线网卡时，临时停用未选中的网卡，确保热点绑定到所选网卡。", True)
+        self.sw_forward = SwitchRow("禁用 IPv4 转发", "阻止客户端把本机当作上网网关（推荐）。", True)
+        self.sw_ics = SwitchRow("关闭 Internet 连接共享", "若检测到 ICS 已开启，自动关闭共享。", True)
+        self.sw_fw = SwitchRow("开放热点子网入站", "仅为热点子网创建入站规则，适合局域网联机。", True)
+        self.sw_scan = SwitchRow("自动扫描设备", "在设备页中定时刷新在线设备。", True)
+        self.sw_tray = SwitchRow("关闭窗口时最小化到托盘", "保留热点在后台运行。", True)
+        self.sw_private = SwitchRow("尝试设为专用网络（高级）", "部分系统无法识别 Wi-Fi Direct 网络，通常无需开启；开启后启动会变慢。", False)
+        for w in (self.sw_exclusive, self.sw_forward, self.sw_ics, self.sw_fw, self.sw_scan, self.sw_tray, self.sw_private):
+            v2.addWidget(w)
+            v2.addWidget(HLine())
+        lay.addWidget(c2)
+
+        # performance / gaming
+        c2b = Card()
+        v2b = QVBoxLayout(c2b)
+        v2b.setContentsMargins(22, 18, 22, 18)
+        v2b.setSpacing(12)
+        v2b.addWidget(_title_row("性能优化", "针对游戏联机的低延迟设置，启动热点时生效"))
+        self.sw_perf_wireless = SwitchRow(
+            "无线网卡性能优化",
+            "关闭网卡省电、UAPSD 与驱动级省电，启用吞吐加速——这是防止「卡出去 / 超时掉线」最关键的一项，停止热点后自动还原。",
+            True,
+        )
+        self.sw_perf_power = SwitchRow(
+            "高性能电源计划",
+            "热点运行期间切换到 Windows 高性能电源计划，避免 CPU / 网卡降频，停止热点后自动还原。",
+            True,
+        )
+        self.sw_perf_tcp = SwitchRow(
+            "TCP 协议栈调优",
+            "自动调节接收窗口、启用 CTCP 拥塞控制与 RSS，降低局域网传输延迟。",
+            True,
+        )
+        self.sw_autostart = SwitchRow(
+            "开机自动启动",
+            "登录 Windows 后自动最小化到托盘运行；需要时在设置中关闭。",
+            False,
+        )
+        for w in (self.sw_perf_wireless, self.sw_perf_power, self.sw_perf_tcp, self.sw_autostart):
+            v2b.addWidget(w)
+            v2b.addWidget(HLine())
+        lay.addWidget(c2b)
+
+        # actions
+        c3 = Card()
+        v3 = QHBoxLayout(c3)
+        v3.setContentsMargins(22, 16, 22, 16)
+        v3.setSpacing(10)
+        save = QPushButton("保存设置")
+        save.setObjectName("Primary")
+        save.clicked.connect(self.save_requested)
+        open_cfg = QPushButton("打开配置目录")
+        open_cfg.setObjectName("Ghost")
+        open_cfg.clicked.connect(self.open_config)
+        open_log = QPushButton("打开日志目录")
+        open_log.setObjectName("Ghost")
+        open_log.clicked.connect(self.open_logs)
+        v3.addWidget(save)
+        v3.addWidget(open_cfg)
+        v3.addWidget(open_log)
+        v3.addStretch(1)
+        lay.addWidget(c3)
+
+        lay.addStretch(1)
+        outer.addWidget(_scroll(inner))
+
+    def _toggle_pwd(self, checked: bool) -> None:
+        self.pwd.setEchoMode(QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password)
+        self.show_pwd.setText("隐藏" if checked else "显示")
+
+    def _gen(self) -> None:
+        self.pwd.setText(generate_password())
+        self.pwd.setEchoMode(QLineEdit.EchoMode.Normal)
+        self.show_pwd.setChecked(True)
+
+    def load(self, cfg: Config) -> None:
+        self.ssid.setText(cfg.ssid)
+        self.pwd.setText(cfg.password)
+        self.sw_exclusive.set_value(cfg.exclusive_wifi)
+        self.sw_forward.set_value(cfg.disable_forwarding)
+        self.sw_ics.set_value(cfg.ensure_no_ics)
+        self.sw_fw.set_value(cfg.open_firewall)
+        self.sw_scan.set_value(cfg.auto_scan)
+        self.sw_tray.set_value(cfg.close_to_tray)
+        self.sw_private.set_value(cfg.set_private)
+        self.sw_perf_wireless.set_value(cfg.perf_wireless)
+        self.sw_perf_power.set_value(cfg.perf_power)
+        self.sw_perf_tcp.set_value(cfg.perf_tcp)
+        self.sw_autostart.set_value(cfg.auto_start)
+        self.err.setVisible(False)
+
+    def validate(self) -> Optional[tuple[str, str]]:
+        ssid = self.ssid.text().strip()
+        pwd = self.pwd.text()
+        e = validate_ssid(ssid) or validate_password(pwd)
+        if e:
+            self.err.setText(e)
+            self.err.setVisible(True)
+            return None
+        self.err.setVisible(False)
+        return ssid, pwd
+
+    def apply_to(self, cfg: Config) -> None:
+        cfg.ssid = self.ssid.text().strip()
+        cfg.password = self.pwd.text()
+        cfg.exclusive_wifi = self.sw_exclusive.value()
+        cfg.disable_forwarding = self.sw_forward.value()
+        cfg.ensure_no_ics = self.sw_ics.value()
+        cfg.open_firewall = self.sw_fw.value()
+        cfg.auto_scan = self.sw_scan.value()
+        cfg.close_to_tray = self.sw_tray.value()
+        cfg.set_private = self.sw_private.value()
+        cfg.perf_wireless = self.sw_perf_wireless.value()
+        cfg.perf_power = self.sw_perf_power.value()
+        cfg.perf_tcp = self.sw_perf_tcp.value()
+        cfg.auto_start = self.sw_autostart.value()
+
+
+# ===========================================================================
+class LogsPage(QWidget):
+    export_requested = Signal()
+
+    LEVEL_NAMES = {"debug": "调试", "info": "信息", "ok": "成功", "warn": "警告", "error": "错误", "cmd": "命令"}
+    COLORS = {
+        "debug": "#6b7c93",
+        "info": "#a9b8c9",
+        "ok": "#34d399",
+        "warn": "#fbbf24",
+        "error": "#f87171",
+        "cmd": "#60a5fa",
+    }
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._entries: list[tuple[float, str, str]] = []
+        self._filter = "all"
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 6, 12)
+        root.setSpacing(14)
+
+        bar = Card()
+        bh = QHBoxLayout(bar)
+        bh.setContentsMargins(18, 12, 18, 12)
+        bh.setSpacing(10)
+        self.filter_combo = QComboBox()
+        self.filter_combo.addItem("全部日志", "all")
+        for key in ("cmd", "info", "warn", "error", "debug"):
+            self.filter_combo.addItem(self.LEVEL_NAMES[key], key)
+        self.filter_combo.currentIndexChanged.connect(self._on_filter)
+        self.count_label = QLabel("0 条")
+        self.count_label.setObjectName("Tiny")
+        self.auto = ToggleSwitch(checked=True)
+        auto_label = QLabel("自动滚动")
+        auto_label.setObjectName("Muted")
+        clear = QPushButton("清空")
+        clear.setObjectName("Ghost")
+        clear.clicked.connect(self.clear)
+        export = QPushButton("导出")
+        export.setObjectName("Ghost")
+        export.clicked.connect(self.export_requested)
+        copy = QPushButton("复制全部")
+        copy.setObjectName("Ghost")
+        copy.clicked.connect(self._copy_all)
+        bh.addWidget(self.filter_combo)
+        bh.addWidget(self.count_label)
+        bh.addStretch(1)
+        bh.addWidget(auto_label)
+        bh.addWidget(self.auto)
+        bh.addWidget(clear)
+        bh.addWidget(copy)
+        bh.addWidget(export)
+        root.addWidget(bar)
+
+        self.view = QPlainTextEdit()
+        self.view.setObjectName("Log")
+        self.view.setReadOnly(True)
+        self.view.setUndoRedoEnabled(False)
+        self.view.setMaximumBlockCount(6000)
+        root.addWidget(self.view, 1)
+
+    def _on_filter(self, index: int) -> None:
+        self._filter = str(self.filter_combo.itemData(index) or "all")
+        self._rebuild()
+
+    def _line_html(self, ts: float, level: str, msg: str) -> str:
+        t = time.strftime("%H:%M:%S", time.localtime(ts)) + f".{int(ts * 1000) % 1000:03d}"
+        color = self.COLORS.get(level, "#a9b8c9")
+        tag = level.upper()
+        safe = (
+            msg.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace(" ", "&nbsp;")
+            .replace("\n", "<br>&nbsp;&nbsp;&nbsp;&nbsp;")
+        )
+        prefix = "&gt; " if level == "cmd" else ""
+        return (
+            f'<span style="color:#4d6075">[{t}]</span>&nbsp;'
+            f'<span style="color:{color};font-weight:600">{tag:<5}</span>&nbsp;&nbsp;'
+            f'<span style="color:{color if level in ("cmd","error","warn") else "#b9c8d8"}">{prefix}{safe}</span>'
+        )
+
+    def _append_one(self, ts: float, level: str, msg: str) -> None:
+        self.view.appendHtml(self._line_html(ts, level, msg))
+
+    def add_entries(self, entries: list[tuple[float, str, str]]) -> None:
+        if not entries:
+            return
+        self._entries.extend(entries)
+        if len(self._entries) > 6000:
+            self._entries = self._entries[-6000:]
+        scroll = self.auto.isChecked()
+        for ts, level, msg in entries:
+            if self._filter == "all" or level == self._filter:
+                self._append_one(ts, level, msg)
+        self.count_label.setText(f"{len(self._entries)} 条")
+        if scroll:
+            sb = self.view.verticalScrollBar()
+            sb.setValue(sb.maximum())
+
+    def _rebuild(self) -> None:
+        self.view.clear()
+        for ts, level, msg in self._entries:
+            if self._filter == "all" or level == self._filter:
+                self._append_one(ts, level, msg)
+        if self.auto.isChecked():
+            sb = self.view.verticalScrollBar()
+            sb.setValue(sb.maximum())
+
+    def clear(self) -> None:
+        self._entries.clear()
+        self.view.clear()
+        self.count_label.setText("0 条")
+
+    def _copy_all(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        QApplication.clipboard().setText(self.view.toPlainText())
+
+    def plain_text(self) -> str:
+        return self.view.toPlainText()
+
+
+# ===========================================================================
+class HelpPage(QWidget):
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 6, 12)
+        inner = QWidget()
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(0, 0, 0, 12)
+        lay.setSpacing(16)
+
+        def card(title: str, html: str) -> QWidget:
+            c = Card()
+            v = QVBoxLayout(c)
+            v.setContentsMargins(24, 18, 24, 20)
+            v.setSpacing(10)
+            t = QLabel(title)
+            t.setObjectName("CardTitle")
+            b = QLabel(html)
+            b.setWordWrap(True)
+            b.setTextFormat(Qt.TextFormat.RichText)
+            b.setStyleSheet("color: #aebdd0; font-size: 13px; line-height: 180%;")
+            v.addWidget(t)
+            v.addWidget(b)
+            return c
+
+        lay.addWidget(
+            card(
+                "三步开始",
+                """
+                <ol style="margin-left:-16px; line-height:190%">
+                <li>在「控制台」选择无线网卡，点击 <b style="color:#2dd4bf">启动局域网</b>。</li>
+                <li>朋友打开 Wi-Fi，连接显示的 SSID，输入密码（也可以直接扫码）。</li>
+                <li>进入游戏，选择「局域网 / LAN」模式，即可看到彼此的房间。</li>
+                </ol>
+                本机地址通常为 <code style="color:#5eead4">192.168.137.1</code>，客户端会自动获得
+                <code style="color:#5eead4">192.168.137.x</code> 地址。
+                """,
+            )
+        )
+        lay.addWidget(
+            card(
+                "为什么没有互联网？",
+                """
+                LANLink 使用 Windows 的 <b>Wi-Fi Direct 组主（Group Owner）</b> 能力创建独立热点，
+                它本身不绑定任何互联网连接。启动时程序还会：
+                <ul style="line-height:185%">
+                <li>禁用热点网卡的 <b>IPv4 转发</b>，客户端无法把本机当作路由器；</li>
+                <li>检查并关闭 <b>Internet 连接共享（ICS）</b>；</li>
+                <li>只对热点子网创建入站防火墙规则，不放开公网。</li>
+                </ul>
+                因此客户端能互相联机，但无法通过本机上网。这正是「局域网聚会」需要的模式。
+                """,
+            )
+        )
+        lay.addWidget(
+            card(
+                "常见问题",
+                """
+                <b>看不到 SSID？</b><br>
+                确认无线网卡驱动支持 Wi-Fi Direct（大多数 2015 年后的网卡都支持）。某些旧驱动只支持
+                Hosted Network。可先关闭投屏 / 无线显示，再重启热点。<br><br>
+                <b>连接后没有 IP / 黄色感叹号？</b><br>
+                Windows 的 DHCP 服务需要几秒钟分配地址。若长时间没有地址，请断开重连，或在客户端手动设置
+                同网段静态 IP（例如 192.168.137.20 / 255.255.255.0）。<br><br>
+                <b>朋友能看到热点但游戏里找不到房间？</b><br>
+                确认游戏使用「局域网」模式；Windows 防火墙首次询问时选择「专用网络」允许。LANLink 已为热点子网
+                放行入站，但个别游戏还会检查网络位置。<br><br>
+                <b>5GHz / 2.4GHz？</b><br>
+                热点频段由无线网卡和驱动自动决定（通常跟随当前连接）。老设备只支持 2.4GHz 时，可暂时断开 5GHz
+                网络再启动热点，让系统选择 2.4GHz。<br><br>
+                <b>多块无线网卡？</b><br>
+                在控制台选择目标网卡。启动时程序会临时停用其它无线网卡，停止后自动恢复。这样能确保热点绑定到你选的网卡。
+                """,
+            )
+        )
+        lay.addWidget(
+            card(
+                "游戏联机优化（防掉线）",
+                """
+                在宿舍 / 聚会场景用 Minecraft、泰拉瑞亚等游戏联机时，最常见的问题是
+                <b>玩着玩着被踢出（Timed out）</b>。原因是 Windows 会周期性地把无线网卡切入省电模式，
+                数据包被延迟几百毫秒，游戏判定超时。<br><br>
+                LANLink 在启动热点时会自动完成以下优化（可在「设置 → 性能优化」中逐项开关）：
+                <ul style="line-height:185%">
+                <li><b>关闭无线网卡省电</b>：PnPCapabilities、UAPSD、驱动级省电；</li>
+                <li><b>吞吐加速 / 关闭中断合并</b>：驱动支持时启用，降低延迟抖动；</li>
+                <li><b>高性能电源计划</b>：运行期间 CPU 与网卡不降频；</li>
+                <li><b>TCP 协议栈调优</b>：接收窗口自动调节、CTCP 拥塞控制、RSS 开启；</li>
+                <li><b>轻量扫描</b>：周期刷新只探测 ARP 邻居，不再每 10 秒全网段 ping 一遍。</li>
+                </ul>
+                网卡与电源计划的改动在<b>停止热点后自动还原</b>；TCP 调优是 Windows 的推荐配置，保持生效。
+                控制台的「运行保障」卡片会实时显示已启用的优化项。
+                """,
+            )
+        )
+        lay.addWidget(
+            card(
+                "系统要求",
+                """
+                Windows 10 1809 及以上 / Windows 11（64 位）。<br>
+                需要管理员权限（用于防火墙、网卡与 ICS 配置）。<br>
+                无线网卡需支持 Wi-Fi Direct Group Owner；建议使用厂商最新驱动。<br><br>
+                核心网络调用直接使用 Windows 原生 API（iphlpapi / wlanapi / Wi-Fi Direct WinRT），
+                无外部命令行轮询，扫描 254 个地址通常在 1 秒左右完成。
+                """,
+            )
+        )
+        lay.addWidget(
+            card(
+                "关于",
+                f"""
+                <b>LANLink · 局域网直连</b>　版本 {APP_VERSION}<br>
+                一个专注于「无互联网局域网」的 Windows 桌面工具。<br>
+                界面：Qt / PySide6　·　网络核心：Python + Windows 原生 C API　·　打包：PyInstaller<br><br>
+                <b>作者</b>：{APP_AUTHOR}　·　<span style="color:#5eead4">{APP_EMAIL}</span><br>
+                <b>开源地址</b>：<a href="{PROJECT_URL}" style="color:#5eead4">{PROJECT_URL}</a><br><br>
+                <span style="color:#5d7085">热点密码仅保存在本机配置文件中；不会上传任何数据。</span>
+                """,
+            )
+        )
+        lay.addStretch(1)
+        outer.addWidget(_scroll(inner))

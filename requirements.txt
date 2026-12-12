@@ -1,0 +1,7 @@
+PySide6>=6.9
+qrcode>=7.4
+Pillow>=10.0
+pywin32>=306
+winrt-Windows.Devices.WiFiDirect>=3.2
+winrt-Windows.Security.Credentials>=3.2
+pyinstaller>=6.10

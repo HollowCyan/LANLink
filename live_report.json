@@ -1,0 +1,301 @@
+{
+  "app": "LANLink",
+  "version": "1.1.0",
+  "time": "2026-12-12 14:33:36",
+  "admin": true,
+  "ok": true,
+  "log": [
+    "[debug] 性能优化：电源计划已经是「高性能」。",
+    "[info] 宿主无线网卡：WLAN (Realtek 8821CE Wireless LAN 802.11ac PCI-E NIC) · #5",
+    "[info] 性能优化：网卡驱动实例 0003（WLAN）",
+    "[ok] 性能优化：关闭网卡省电模式（PnPCapabilities → 24）。",
+    "[debug] 无线性能优化用时 1 ms · 已启用 1 项",
+    "[info] 正在启动 Wi-Fi Direct 组主设备（autonomous group owner）…",
+    "[cmd] WiFiDirectAdvertisementPublisher: SSID=\"LANLINK-SELFTEST\"  auth=WPA2-PSK  passphrase=(11 chars)  legacy=on",
+    "[info] 已注册状态事件，等待无线电就绪…",
+    "[debug] publisher.status = 1 (CREATED/STARTED/STOPPED/ABORTED)",
+    "[ok] Wi-Fi Direct 发布器已启动（917 ms）。",
+    "[ok] 发布器状态事件：STARTED · error=SUCCESS",
+    "[ok] 虚拟热点网卡已就绪：本地连接* 2 · 192.168.137.1/24",
+    "[cmd] netsh interface ipv4 set interface 4 forwarding=disabled",
+    "[ok] IPv4 转发已禁用：客户端无法把本机当作上网网关。",
+    "[debug] 禁用 IPv4 转发 用时 124 ms",
+    "[cmd] netsh advfirewall firewall add rule name=\"LANLink LAN (Wi-Fi Direct)\" dir=in action=allow remoteip=192.168.137.0/24 profile=any enable=yes",
+    "[ok] 已为热点子网 192.168.137.0/24 创建专用入站规则（仅该子网可访问本机）。",
+    "[debug] 创建入站防火墙规则 用时 136 ms",
+    "[ok] Internet 连接共享（ICS）未启用：热点为纯局域网。",
+    "[debug] 检查 Internet 连接共享 用时 329 ms",
+    "[ok] 性能优化：TCP 接收窗口自动调节 = normal。",
+    "[ok] 性能优化：TCP 拥塞控制 = CTCP。",
+    "[ok] 性能优化：TCP RSS 接收端伸缩 = 开。",
+    "[ok] 性能优化：TCP RSC 接收段合并 = 关（降低延迟）。",
+    "[debug] TCP 协议栈优化 用时 483 ms",
+    "[ok] 性能优化已启用 5 项：关闭网卡省电模式、接收窗口自动调节 = normal、拥塞控制 = CTCP、RSS 接收端伸缩 = 开…",
+    "[debug] 启动后置处理总用时 1073 ms",
+    "[ok] 局域网已开启，用时 2.01s。",
+    "[info] 正在停止 Wi-Fi Direct 热点…",
+    "[cmd] WiFiDirectAdvertisementPublisher.Stop() → 已请求停止",
+    "[debug] 性能优化：已还原 PnPCapabilities。",
+    "[debug] 已移除 LANLink 热点防火墙规则。",
+    "[ok] 热点已停止。"
+  ],
+  "adapters": [
+    {
+      "index": 5,
+      "name": "WLAN",
+      "description": "Realtek 8821CE Wireless LAN 802.11ac PCI-E NIC",
+      "guid": "14240ACA-3877-4D2C-9448-A8C8D29FA9EE",
+      "type": 71,
+      "status": 1,
+      "mac": "50-C2-E8-64-58-CF",
+      "ipv4": [
+        "192.168.2.4"
+      ]
+    },
+    {
+      "index": 2,
+      "name": "本地连接* 1",
+      "description": "Microsoft Wi-Fi Direct Virtual Adapter",
+      "guid": "01B62991-DD33-4F18-8B12-B945E7954EB4",
+      "type": 71,
+      "status": 2,
+      "mac": "52-C2-E8-64-58-CF",
+      "ipv4": [
+        "169.254.67.201"
+      ]
+    },
+    {
+      "index": 4,
+      "name": "本地连接* 2",
+      "description": "Microsoft Wi-Fi Direct Virtual Adapter #2",
+      "guid": "082D94C8-CA3D-4B80-AD24-9F1467490E04",
+      "type": 71,
+      "status": 2,
+      "mac": "D2-C2-E8-64-58-CF",
+      "ipv4": [
+        "169.254.60.234"
+      ]
+    },
+    {
+      "index": 1,
+      "name": "Loopback Pseudo-Interface 1",
+      "description": "Software Loopback Interface 1",
+      "guid": "78DC9C57-A690-11EF-8B4B-806E6F6E6963",
+      "type": 24,
+      "status": 1,
+      "mac": "",
+      "ipv4": [
+        "127.0.0.1"
+      ]
+    },
+    {
+      "index": 36,
+      "name": "vEthernet (Default Switch)",
+      "description": "Hyper-V Virtual Ethernet Adapter #2",
+      "guid": "A1C2D75F-8377-4916-A65C-8546F7F7DA25",
+      "type": 6,
+      "status": 1,
+      "mac": "00-15-5D-94-EC-AE",
+      "ipv4": [
+        "172.26.96.1"
+      ]
+    },
+    {
+      "index": 64,
+      "name": "vEthernet (VMware Network )",
+      "description": "Hyper-V Virtual Ethernet Adapter #3",
+      "guid": "A7D1A1F2-C960-474E-AE2F-B6A721293725",
+      "type": 6,
+      "status": 1,
+      "mac": "00-15-5D-0E-68-0F",
+      "ipv4": [
+        "172.30.48.1"
+      ]
+    },
+    {
+      "index": 70,
+      "name": "vEthernet (VMware Network ) 2",
+      "description": "Hyper-V Virtual Ethernet Adapter #4",
+      "guid": "87FCBD23-16BF-4E30-A89F-FCC97B1E255E",
+      "type": 6,
+      "status": 1,
+      "mac": "00-15-5D-9E-54-1C",
+      "ipv4": [
+        "172.30.80.1"
+      ]
+    },
+    {
+      "index": 21,
+      "name": "vEthernet (WLAN)",
+      "description": "Hyper-V Virtual Ethernet Adapter",
+      "guid": "13B8C96E-DF9D-4F98-9BAF-35D97D7485A0",
+      "type": 6,
+      "status": 1,
+      "mac": "00-15-5D-C9-F6-C7",
+      "ipv4": [
+        "172.20.192.1"
+      ]
+    },
+    {
+      "index": 27,
+      "name": "VMware Network Adapter VMnet1",
+      "description": "VMware Virtual Ethernet Adapter for VMnet1",
+      "guid": "E902B5A7-48A3-46BD-B939-3A9CCD4F9B33",
+      "type": 6,
+      "status": 1,
+      "mac": "00-50-56-C0-00-01",
+      "ipv4": [
+        "192.168.73.1"
+      ]
+    },
+    {
+      "index": 12,
+      "name": "VMware Network Adapter VMnet8",
+      "description": "VMware Virtual Ethernet Adapter for VMnet8",
+      "guid": "6B7F716C-9165-4112-9591-C1B9F43D7F40",
+      "type": 6,
+      "status": 1,
+      "mac": "00-50-56-C0-00-08",
+      "ipv4": [
+        "192.168.6.1"
+      ]
+    },
+    {
+      "index": 9,
+      "name": "蓝牙网络连接",
+      "description": "Bluetooth Device (Personal Area Network)",
+      "guid": "3D1B5E47-312C-4622-843B-11098553D70B",
+      "type": 6,
+      "status": 2,
+      "mac": "50-C2-E8-64-58-D0",
+      "ipv4": [
+        "169.254.160.90"
+      ]
+    }
+  ],
+  "host_wifi": [
+    "WLAN"
+  ],
+  "wlan": [
+    {
+      "guid": "14240ACA-3877-4D2C-9448-A8C8D29FA9EE",
+      "description": "Realtek 8821CE Wireless LAN 802.11ac PCI-E NIC",
+      "state": 1,
+      "ssid": "CMCC-3xd4",
+      "channel": 11,
+      "signal": 99
+    }
+  ],
+  "ics": [
+    {
+      "name": "蓝牙网络连接",
+      "sharing": false,
+      "type": 0
+    },
+    {
+      "name": "以太网",
+      "sharing": false,
+      "type": 0
+    },
+    {
+      "name": "VMware Network Adapter VMnet1",
+      "sharing": false,
+      "type": 0
+    },
+    {
+      "name": "VMware Network Adapter VMnet8",
+      "sharing": false,
+      "type": 0
+    },
+    {
+      "name": "WLAN",
+      "sharing": false,
+      "type": 0
+    },
+    {
+      "name": "vEthernet (WLAN)",
+      "sharing": false,
+      "type": 0
+    },
+    {
+      "name": "vEthernet (Default Switch)",
+      "sharing": false,
+      "type": 0
+    },
+    {
+      "name": "vEthernet (VMware Network )",
+      "sharing": false,
+      "type": 0
+    },
+    {
+      "name": "vEthernet (VMware Network ) 2",
+      "sharing": false,
+      "type": 0
+    }
+  ],
+  "firewall_before": false,
+  "start_seconds": 2.01,
+  "runtime": {
+    "ssid": "LANLINK-SELFTEST",
+    "ip": "192.168.137.1",
+    "prefix": 24,
+    "if_index": 4,
+    "if_name": "本地连接* 2"
+  },
+  "forwarding": false,
+  "firewall_after": true,
+  "ics_after": [
+    {
+      "name": "蓝牙网络连接",
+      "sharing": false
+    },
+    {
+      "name": "以太网",
+      "sharing": false
+    },
+    {
+      "name": "VMware Network Adapter VMnet1",
+      "sharing": false
+    },
+    {
+      "name": "VMware Network Adapter VMnet8",
+      "sharing": false
+    },
+    {
+      "name": "WLAN",
+      "sharing": false
+    },
+    {
+      "name": "本地连接* 2",
+      "sharing": false
+    },
+    {
+      "name": "vEthernet (WLAN)",
+      "sharing": false
+    },
+    {
+      "name": "vEthernet (Default Switch)",
+      "sharing": false
+    },
+    {
+      "name": "vEthernet (VMware Network )",
+      "sharing": false
+    },
+    {
+      "name": "vEthernet (VMware Network ) 2",
+      "sharing": false
+    }
+  ],
+  "scan_seconds": 1.67,
+  "scan_hosts": [],
+  "wfd_adapter": {
+    "index": 4,
+    "name": "本地连接* 2",
+    "ipv4": [
+      "192.168.137.1"
+    ]
+  },
+  "stopped": true,
+  "after_stop_wfd": false,
+  "firewall_after_stop": false
+}
