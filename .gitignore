@@ -13,6 +13,7 @@ dist/
 *.out
 *.log
 *_report.json
+docs/video/preview/
 
 # Editors / OS
 .vscode/

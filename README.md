@@ -17,6 +17,16 @@ LANLink 是一个 Windows 桌面工具：它把电脑的无线网卡变成独立
 
 ---
 
+## 演示视频
+
+完整功能演示（1080p，含背景音乐）：
+
+**[LANLink v1.1.0 演示视频](docs/video/LANLink_v1.1.0.mp4)** · 时长 80 秒 · 10.4 MB · H.264/AAC
+
+> 也可从 [Releases](https://github.com/HollowCyan/LANLink/releases) 下载，或直接拖入浏览器 / B 站播放器观看。
+
+---
+
 ## 功能特性
 
 - **真·纯局域网**：不共享任何互联网连接，客户端拿不到公网网关。
@@ -172,10 +182,20 @@ LANLink/
 ├─ build_tools/
 │  ├─ build_exe.py            PyInstaller 打包脚本
 │  ├─ make_icon.py            图标生成
+│  ├─ make_video.py           演示视频生成（Pillow 逐帧渲染 + ffmpeg 编码）
 │  └─ version_info.txt        EXE 版本资源
 ├─ assets/                    图标与下拉箭头
 ├─ docs/screenshots/          README 截图
+├─ docs/video/                演示视频（LANLink_v1.1.0.mp4）
 └─ dist/LANLink.exe           成品
+```
+
+生成演示视频（需 `pip install pillow numpy imageio-ffmpeg`）：
+
+```powershell
+python build_tools/make_video.py                 # 渲染 docs/video/LANLink_v1.1.0.mp4
+python build_tools/make_video.py --preview       # 只渲染 8 个场景的预览帧
+python build_tools/make_video.py --selftest      # 快速自检（5 秒小样 + 编码探测）
 ```
 
 运行开发版：
