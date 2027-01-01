@@ -17,6 +17,15 @@ LANLink 是一个 Windows 桌面工具：它把电脑的无线网卡变成独立
 
 ---
 
+## 下载
+
+**[⬇ LANLink v1.2.0 · LANLink.exe](https://github.com/HollowCyan/LANLink/releases/download/v1.2.0/LANLink.exe)**
+
+单文件绿色版（70 MB），Windows 10/11 x64，双击运行、无需安装，需管理员权限。
+全部版本见 [Releases](https://github.com/HollowCyan/LANLink/releases)。
+
+---
+
 ## 演示视频
 
 完整功能演示（1080p，含背景音乐）：
