@@ -920,6 +920,82 @@ def lan_firewall_exists() -> bool:
     return rc == 0
 
 
+# ---------------------------------------------------------------------------
+# Per-device access control (deny rules).  Windows Firewall gives block
+# rules precedence over allow rules, so a denied IP is cut off even though
+# the subnet-wide "LANLink LAN" allow rule exists.
+_BLOCK_RULE_PREFIX = "LANLink Block "
+
+
+def block_ip(ip: str) -> tuple[int, str]:
+    """Add an inbound deny rule for a single peer address."""
+    if not ip or any(ch not in "0123456789." for ch in ip):
+        return 1, f"invalid ip: {ip!r}"
+    return _run(
+        [
+            "netsh",
+            "advfirewall",
+            "firewall",
+            "add",
+            "rule",
+            f"name={_BLOCK_RULE_PREFIX}{ip}",
+            "dir=in",
+            "action=block",
+            f"remoteip={ip}",
+            "profile=any",
+            "enable=yes",
+            "description=LANLink access control deny",
+        ],
+        timeout=15,
+    )
+
+
+def unblock_ip(ip: str) -> tuple[int, str]:
+    """Remove the per-device deny rule (idempotent)."""
+    if not ip:
+        return 1, "empty ip"
+    return _run(
+        ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={_BLOCK_RULE_PREFIX}{ip}"],
+        timeout=15,
+    )
+
+
+def list_block_rules() -> list[str]:
+    """Return the IPs currently denied by LANLink rules."""
+    rc, out = _run(
+        ["netsh", "advfirewall", "firewall", "show", "rule", "name=all"],
+        timeout=30,
+    )
+    if rc != 0:
+        return []
+    ips: list[str] = []
+    lines = out.splitlines()
+    for i, line in enumerate(lines):
+        if _BLOCK_RULE_PREFIX in line:
+            # rule name is on the line itself: "... : LANLink Block 192.168.137.5"
+            tail = line.split(_BLOCK_RULE_PREFIX, 1)[-1].strip()
+            if tail and all(c in "0123456789." for c in tail):
+                ips.append(tail)
+            else:  # localized output: look for RemoteIP in the following lines
+                for j in range(i + 1, min(i + 14, len(lines))):
+                    if "RemoteIP" in lines[j] or "远程 IP" in lines[j]:
+                        cand = lines[j].split(":")[-1].strip()
+                        if cand and all(c in "0123456789.," for c in cand):
+                            ips.extend(cand.split(","))
+                        break
+    return sorted(set(ips))
+
+
+def clear_block_rules() -> int:
+    """Remove every LANLink per-device deny rule; returns count removed."""
+    n = 0
+    for ip in list_block_rules():
+        rc, _ = unblock_ip(ip)
+        if rc == 0:
+            n += 1
+    return n
+
+
 def set_forwarding_disabled(if_index: int) -> tuple[int, str]:
     return _run(
         ["netsh", "interface", "ipv4", "set", "interface", str(if_index), "forwarding=disabled"],

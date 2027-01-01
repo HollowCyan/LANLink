@@ -7,6 +7,7 @@ import platform
 import sys
 import time
 import traceback
+from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import QByteArray, QSize, Qt, QThread, QTimer, Signal
@@ -29,20 +30,25 @@ from PySide6.QtWidgets import (
 )
 
 from .. import native
+from ..access import AccessManager
 from ..config import APP_BUILD, APP_CN, APP_NAME, APP_VERSION, Config, resource_path
 from ..logbus import LogBus
+from ..transfer import FileShareServer, _first_lan_ip
 from ..wifi import HotspotRuntime, HotspotSpec, WiFiDirectHotspot
 from . import theme
-from .pages import DashboardPage, DevicesPage, HelpPage, LogsPage, SettingsPage
+from .pages import AccessPage, DashboardPage, DevicesPage, HelpPage, LogsPage, SettingsPage, TransferPage
 from .widgets import Dot, FadeStack, HLine, NavItem, Pill, Toast, set_dark_titlebar
 
 PAGE_META = [
     ("控制台", "创建并管理没有互联网的局域网热点"),
     ("在线设备", "查看已加入局域网的朋友设备"),
+    ("权限管理", "允许或禁止指定设备访问本机"),
+    ("文件传输", "局域网内互传文件，无需安装客户端"),
     ("设置", "网络名称、密码与运行选项"),
     ("运行日志", "完整的原生命令与事件记录"),
     ("帮助", "使用说明、原理与故障排查"),
 ]
+NAV_EN = ["DASHBOARD", "DEVICES", "ACCESS", "TRANSFER", "SETTINGS", "LOGS", "HELP"]
 
 
 class StartWorker(QThread):
@@ -136,6 +142,10 @@ class MainWindow(QMainWindow):
         self.demo = demo
         self.runtime: Optional[HotspotRuntime] = None
         self.hotspot = WiFiDirectHotspot(bus.log)
+        self.access = AccessManager(cfg, bus.log)
+        self.share = FileShareServer(bus.log, access_cb=self.access.is_allowed)
+        self._share_auto = False  # started automatically with the hotspot
+        self._last_hosts: list = []
         self._busy = False
         self._scanning = False
         self._quitting = False
@@ -231,7 +241,7 @@ class MainWindow(QMainWindow):
         self.nav_group.setExclusive(True)
         self.nav_items: list[NavItem] = []
         for i, (title, _sub) in enumerate(PAGE_META):
-            en = ["DASHBOARD", "DEVICES", "SETTINGS", "LOGS", "HELP"][i]
+            en = NAV_EN[i]
             item = NavItem(title, en)
             self.nav_group.addButton(item, i)
             self.nav_items.append(item)
@@ -303,10 +313,20 @@ class MainWindow(QMainWindow):
         self.stack = FadeStack()
         self.dashboard = DashboardPage()
         self.devices = DevicesPage()
+        self.access_page = AccessPage(self.access)
+        self.transfer_page = TransferPage(self.cfg, self.share)
         self.settings = SettingsPage()
         self.logs = LogsPage()
         self.help = HelpPage()
-        for p in (self.dashboard, self.devices, self.settings, self.logs, self.help):
+        for p in (
+            self.dashboard,
+            self.devices,
+            self.access_page,
+            self.transfer_page,
+            self.settings,
+            self.logs,
+            self.help,
+        ):
             self.stack.addWidget(p)
         cv.addWidget(self.stack, 1)
 
@@ -345,10 +365,16 @@ class MainWindow(QMainWindow):
         self.dashboard.refresh_requested.connect(self._load_adapters)
         self.dashboard.adapter_changed.connect(self._on_adapter_changed)
         self.dashboard.copy_requested.connect(self._copy_connection)
-        self.dashboard.settings_requested.connect(lambda: self.navigate(2))
+        self.dashboard.settings_requested.connect(lambda: self.navigate(4))
         self.dashboard.recheck_requested.connect(self._run_checks)
         self.devices.scan_requested.connect(lambda: self.scan_now(manual=True))
         self.devices.auto_changed.connect(self._on_auto_changed)
+        self.access_page.notice.connect(self.bus.log)
+        self.access_page.rules_changed.connect(self._on_access_changed)
+        self.transfer_page.notice.connect(self.bus.log)
+        self.transfer_page.start_requested.connect(self._start_share)
+        self.transfer_page.stop_requested.connect(self._stop_share)
+        self.transfer_page.folder_changed.connect(self._on_share_folder)
         self.settings.save_requested.connect(self._save_settings)
         self.settings.open_config.connect(lambda: self._open_dir(self.cfg.config_path.parent))
         self.settings.open_logs.connect(lambda: self._open_dir(self.bus.path.parent if self.bus.path else self.cfg.config_path.parent))
@@ -372,9 +398,9 @@ class MainWindow(QMainWindow):
         self.act_toggle = QAction("启动热点", self)
         self.act_toggle.triggered.connect(self._tray_toggle)
         act_settings = QAction("设置", self)
-        act_settings.triggered.connect(lambda: (self._show_window(), self.navigate(2)))
+        act_settings.triggered.connect(lambda: (self._show_window(), self.navigate(4)))
         act_about = QAction("关于 LANLink", self)
-        act_about.triggered.connect(lambda: (self._show_window(), self.navigate(4)))
+        act_about.triggered.connect(lambda: (self._show_window(), self.navigate(6)))
         act_quit = QAction("退出", self)
         act_quit.triggered.connect(self._quit)
         menu.addAction(self.act_show)
@@ -459,6 +485,15 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
             self.runtime = None
+        # file sharing + access control cleanup
+        try:
+            self.share.stop()
+        except Exception:
+            pass
+        try:
+            self.access.clear_all()
+        except Exception:
+            pass
         try:
             self.cfg.window_geometry = bytes(self.saveGeometry().toBase64()).decode("ascii")
         except Exception:
@@ -490,7 +525,7 @@ class MainWindow(QMainWindow):
             self.scan_now()
 
     def _restore_page(self) -> None:
-        idx = max(0, min(4, int(self.cfg.last_page or 0)))
+        idx = max(0, min(len(PAGE_META) - 1, int(self.cfg.last_page or 0)))
         self.navigate(idx)
 
     def _open_dir(self, path) -> None:
@@ -574,7 +609,7 @@ class MainWindow(QMainWindow):
             return
         if len(self.cfg.ssid.encode("utf-8")) > 32 or not self.cfg.ssid.strip():
             self._show_error("网络名称无效", "请到「设置」中填写有效的 SSID。")
-            self.navigate(2)
+            self.navigate(4)
             return
         guid = self.dashboard.selected_guid()
         ad = native.find_adapter_by_guid(guid) if guid else None
@@ -623,6 +658,7 @@ class MainWindow(QMainWindow):
 
     def _on_started(self, runtime: HotspotRuntime) -> None:
         self.runtime = runtime
+        self.cfg._self_ip = runtime.ip  # excluded from access-control decisions
         self._busy = False
         self._set_busy(False)
         self.dashboard.set_running(runtime, "00:00:00", 0)
@@ -641,6 +677,9 @@ class MainWindow(QMainWindow):
         self._toast_message("局域网已开启")
         self._scan_timer.start()
         self.scan_now()
+        # file sharing: auto-start with the hotspot when enabled
+        if getattr(self.cfg, "share_enabled", False) and not self.share.running:
+            self._start_share(auto=True)
         if self.shots_dir and self.demo:
             QTimer.singleShot(1400, lambda: self._capture_next(0))
 
@@ -685,6 +724,20 @@ class MainWindow(QMainWindow):
         self.devices.set_running(False)
         self.devices.set_hosts([], 0.0, "—")
         self.dashboard.set_clients(0)
+        # access control: release firewall block rules when the LAN is gone
+        try:
+            self.access.clear_all()
+        except Exception as e:  # noqa: BLE001
+            self.bus.log("warn", f"权限：清理防火墙规则失败：{e}")
+        self._last_hosts = []
+        self.access_page.set_hosts([], False)
+        self.access_page.refresh()
+        # file sharing: stop the auto-started share with the hotspot
+        if self._share_auto:
+            self._stop_share()
+        elif self.share.running:
+            # manually started share survives; refresh its URL (host IP may change)
+            self.transfer_page.set_running(self._share_url())
         self._update_tray()
         self._update_header()
         self._set_checks_idle()
@@ -828,6 +881,14 @@ class MainWindow(QMainWindow):
         self.devices.set_hosts(hosts, elapsed, when)
         self.dashboard.set_clients(len(hosts))
         self.bar_clients.setText(f"设备 {len(hosts)}")
+        # access control: refresh the permission page and reconcile firewall rules
+        self._last_hosts = list(hosts)
+        self.access_page.set_hosts(hosts, bool(self.runtime))
+        try:
+            self.access.sync(hosts, active=bool(self.runtime))
+            self.access_page.refresh()
+        except Exception as e:  # noqa: BLE001
+            self.bus.log("warn", f"权限：同步防火墙规则失败：{e}")
         self.bus.log(
             "info",
             f"扫描完成：{len(hosts)} 台设备 · {elapsed * 1000:.0f} ms · {self.runtime.ip if self.runtime else ''}",
@@ -853,6 +914,61 @@ class MainWindow(QMainWindow):
             pass
         if value and self.runtime and self._selected_page == 1:
             self.scan_now(manual=True)
+
+    # ------------------------------------------------------------------
+    # access control (权限管理)
+    def _on_access_changed(self) -> None:
+        try:
+            self.access.sync(self._last_hosts, active=bool(self.runtime))
+        except Exception as e:  # noqa: BLE001
+            self.bus.log("warn", f"权限：同步防火墙规则失败：{e}")
+        self.access_page.refresh()
+
+    # ------------------------------------------------------------------
+    # file sharing (文件传输)
+    def _share_url(self) -> str:
+        host = self.runtime.ip if self.runtime else _first_lan_ip()
+        return self.share.url(host)
+
+    def _start_share(self, auto: bool = False) -> None:
+        if self.share.running:
+            return
+        try:
+            folder = self.cfg.share_dir or None
+            port = int(self.cfg.share_port or 8765)
+            self.share.start(port=port, folder=folder)
+        except Exception as e:  # noqa: BLE001
+            self.bus.log("error", f"文件分享启动失败：{e}")
+            if not auto:
+                self._show_error("无法启动文件分享", str(e))
+            self.transfer_page.set_stopped()
+            return
+        self._share_auto = auto
+        self.transfer_page.set_running(self._share_url())
+
+    def _stop_share(self) -> None:
+        if not self.share.running:
+            return
+        self.share.stop()
+        self._share_auto = False
+        self.transfer_page.set_stopped()
+
+    def _on_share_folder(self, path: str) -> None:
+        was_running = self.share.running
+        if was_running:
+            self.share.stop()
+        self.cfg.share_dir = path
+        try:
+            self.cfg.save()
+        except Exception:
+            pass
+        self.share.set_folder(Path(path))
+        self.transfer_page.set_folder(path)
+        self.bus.log("info", f"文件分享目录已更换：{path}")
+        if was_running:
+            self._start_share(auto=self._share_auto)
+        else:
+            self.transfer_page.refresh_files()
 
     # ------------------------------------------------------------------
     def _run_checks(self) -> None:
@@ -965,7 +1081,15 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------
     def _capture_next(self, index: int) -> None:
-        pages = [(0, "dashboard"), (1, "devices"), (2, "settings"), (3, "logs"), (4, "help")]
+        pages = [
+            (0, "dashboard"),
+            (1, "devices"),
+            (2, "access"),
+            (3, "transfer"),
+            (4, "settings"),
+            (5, "logs"),
+            (6, "help"),
+        ]
         if index >= len(pages):
             self.bus.log("debug", "[shots] 全部截图完成，退出。")
             self._quitting = True

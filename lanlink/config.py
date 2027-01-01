@@ -7,13 +7,13 @@ import random
 import secrets
 import string
 import sys
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 APP_NAME = "LANLink"
 APP_CN = "局域网直连"
-APP_VERSION = "1.1.0"
-APP_BUILD = "2026.12"
+APP_VERSION = "1.2.0"
+APP_BUILD = "2027.01"
 APP_ID = "LANLink.IsolatedLan"
 APP_AUTHOR = "fly_space_why"
 APP_EMAIL = "fly_space_why@163.com"
@@ -68,9 +68,17 @@ class Config:
     perf_power: bool = True
     perf_tcp: bool = True
     auto_start: bool = False
+    # access control (per-device allow / block)
+    access_mode: str = "open"  # open | whitelist | blacklist
+    access_rules: list = field(default_factory=list)  # list[dict], see access.py
+    # LAN file sharing
+    share_enabled: bool = False  # start the file server with the hotspot
+    share_port: int = 8765
+    share_dir: str = ""  # empty -> %APPDATA%\\LANLink\\share
     window_geometry: str = ""
     window_state: str = ""
     last_page: int = 0
+    nav_version: int = 2  # page layout revision; used to migrate last_page
     first_run: bool = True
 
     def __post_init__(self) -> None:
@@ -94,6 +102,9 @@ class Config:
             data = {}
         known = {f.name for f in fields(cls)}
         cfg = cls(**{k: v for k, v in data.items() if k in known})
+        # migrate last_page from the 5-page layout (v1.1) to the 7-page layout
+        if "nav_version" not in data and cfg.last_page >= 2:
+            cfg.last_page = {2: 4, 3: 5, 4: 6}.get(cfg.last_page, cfg.last_page)
         return cfg
 
     def save(self) -> None:

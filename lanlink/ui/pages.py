@@ -9,6 +9,7 @@ from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QButtonGroup,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -38,9 +40,21 @@ from ..config import (
     validate_password,
     validate_ssid,
 )
+from ..access import MODE_LABELS, MODE_OPEN, MODE_WHITELIST
 from ..native import AdapterInfo, ScanHost, WlanInterface
 from . import theme
-from .widgets import Card, CheckRow, CopyButton, Dot, HLine, InfoRow, Pill, SecretRow, StatusOrb, ToggleSwitch
+from .widgets import (
+    Card,
+    CheckRow,
+    CopyButton,
+    Dot,
+    HLine,
+    InfoRow,
+    Pill,
+    SecretRow,
+    StatusOrb,
+    ToggleSwitch,
+)
 
 
 def _scroll(inner: QWidget) -> QScrollArea:
@@ -1057,6 +1071,22 @@ class HelpPage(QWidget):
         )
         lay.addWidget(
             card(
+                "权限管理与文件传输",
+                """
+                <b>权限管理</b>：在「权限管理」页可切换三种访问模式——
+                <b style="color:#2dd4bf">开放加入</b>（默认）、<b style="color:#2dd4bf">白名单</b>（只允许名单内设备）、
+                <b style="color:#2dd4bf">黑名单</b>（只拦截名单内设备）。扫描到的设备可一键禁止 / 允许，
+                也可手动输入 IP 或 MAC 添加规则。规则按 <b>MAC 优先</b>匹配，设备换 IP 后依然有效；
+                禁止规则通过 Windows 防火墙入站拦截生效（需要管理员权限），停止热点时自动清理。<br><br>
+                <b>文件传输</b>：在「文件传输」页启动共享服务后，同一局域网内任何设备用浏览器打开
+                <code style="color:#5eead4">http://主机IP:8765/</code>（或扫二维码）即可
+                <b>拖拽上传、批量下载、删除</b>文件，无需安装任何客户端。共享目录可自定义，
+                支持「随热点自动启动」；被权限管理禁止的设备访问时会看到 403 拦截页。
+                """,
+            )
+        )
+        lay.addWidget(
+            card(
                 "常见问题",
                 """
                 <b>看不到 SSID？</b><br>
@@ -1123,3 +1153,605 @@ class HelpPage(QWidget):
         )
         lay.addStretch(1)
         outer.addWidget(_scroll(inner))
+
+
+# ===========================================================================
+def _mode_btn_style(checked: bool) -> str:
+    if checked:
+        return (
+            "QPushButton{background:rgba(45,212,191,.14);color:#5eead4;"
+            "border:1px solid rgba(45,212,191,.45);border-radius:8px;"
+            "padding:8px 18px;font-weight:600}"
+        )
+    return (
+        "QPushButton{background:#1a2634;color:#93a7bd;border:1px solid #26384c;"
+        "border-radius:8px;padding:8px 18px}"
+        "QPushButton:hover{border-color:#33506b;color:#cbd8e6}"
+    )
+
+
+class AccessPage(QWidget):
+    """Per-device allow / block rules (局域网权限管理)."""
+
+    notice = Signal(str, str)  # level, message -> LogBus
+    rules_changed = Signal()
+
+    def __init__(self, access, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.access = access
+        self._hosts: list[ScanHost] = []
+        self._active = False
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 6, 12)
+        inner = QWidget()
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(0, 0, 0, 12)
+        lay.setSpacing(16)
+        lay.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        # ---------------------------------------------------------- mode
+        c1 = Card()
+        v1 = QVBoxLayout(c1)
+        v1.setContentsMargins(22, 18, 22, 20)
+        v1.setSpacing(12)
+        v1.addWidget(_title_row("访问模式", "决定哪些设备可以访问本机服务"))
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self.mode_group = QButtonGroup(self)
+        self.mode_group.setExclusive(True)
+        self.mode_btns: dict[str, QPushButton] = {}
+        for mode in (MODE_OPEN, MODE_WHITELIST, "blacklist"):
+            btn = QPushButton(MODE_LABELS[mode])
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _=False, m=mode: self._on_mode(m))
+            self.mode_group.addButton(btn)
+            self.mode_btns[mode] = btn
+            row.addWidget(btn)
+        row.addStretch(1)
+        v1.addLayout(row)
+        self.mode_desc = QLabel()
+        self.mode_desc.setObjectName("Muted")
+        self.mode_desc.setWordWrap(True)
+        v1.addWidget(self.mode_desc)
+        st = QHBoxLayout()
+        st.setSpacing(8)
+        self.enforce_pill = Pill("拦截规则 0 条", "neutral")
+        self.admin_pill = Pill("检查权限…", "neutral")
+        st.addWidget(self.enforce_pill)
+        st.addWidget(self.admin_pill)
+        st.addStretch(1)
+        v1.addLayout(st)
+        lay.addWidget(c1)
+
+        # -------------------------------------------------------- devices
+        c2 = Card()
+        v2 = QVBoxLayout(c2)
+        v2.setContentsMargins(18, 12, 18, 14)
+        v2.setSpacing(4)
+        v2.addWidget(_title_row("在线设备权限", "扫描到的设备可一键禁止 / 允许"))
+        self.dev_table = QTableWidget(0, 5)
+        self.dev_table.setHorizontalHeaderLabels(["设备名称", "IP 地址", "MAC 地址", "当前权限", "操作"])
+        self.dev_table.verticalHeader().setVisible(False)
+        self.dev_table.setShowGrid(False)
+        self.dev_table.setAlternatingRowColors(True)
+        self.dev_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.dev_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.dev_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.dev_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        hdr = self.dev_table.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for col, w in ((1, 140), (2, 165), (3, 92), (4, 120)):
+            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
+            self.dev_table.setColumnWidth(col, w)
+        self.dev_table.verticalHeader().setDefaultSectionSize(44)
+        v2.addWidget(self.dev_table, 1)
+        self.dev_empty = QLabel("启动热点并扫描后，已加入的设备会出现在这里")
+        self.dev_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.dev_empty.setObjectName("Muted")
+        v2.addWidget(self.dev_empty)
+        lay.addWidget(c2, 1)
+
+        # ---------------------------------------------------------- rules
+        c3 = Card()
+        v3 = QVBoxLayout(c3)
+        v3.setContentsMargins(18, 12, 18, 16)
+        v3.setSpacing(10)
+        v3.addWidget(_title_row("规则列表", "按 MAC 优先匹配，IP 作为兜底"))
+        self.rule_table = QTableWidget(0, 5)
+        self.rule_table.setHorizontalHeaderLabels(["规则（IP / MAC）", "类型", "动作", "备注", "操作"])
+        self.rule_table.verticalHeader().setVisible(False)
+        self.rule_table.setShowGrid(False)
+        self.rule_table.setAlternatingRowColors(True)
+        self.rule_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.rule_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.rule_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        rh = self.rule_table.horizontalHeader()
+        rh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for col, w in ((1, 70), (2, 76), (3, 160), (4, 80)):
+            rh.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
+            self.rule_table.setColumnWidth(col, w)
+        self.rule_table.verticalHeader().setDefaultSectionSize(40)
+        v3.addWidget(self.rule_table)
+
+        add_row = QHBoxLayout()
+        add_row.setSpacing(8)
+        self.key_input = QLineEdit()
+        self.key_input.setPlaceholderText("IP 地址或 MAC 地址")
+        self.key_input.setClearButtonEnabled(True)
+        self.name_input = QLineEdit()
+        self.name_input.setPlaceholderText("备注（可选）")
+        self.name_input.setClearButtonEnabled(True)
+        self.name_input.setMaximumWidth(180)
+        self.action_combo = QComboBox()
+        self.action_combo.addItem("禁止")
+        self.action_combo.addItem("允许")
+        self.action_combo.setMinimumWidth(84)
+        add_btn = QPushButton("添加规则")
+        add_btn.setObjectName("Primary")
+        add_btn.setFixedHeight(34)
+        add_btn.clicked.connect(self._on_add_rule)
+        add_row.addWidget(self.key_input, 2)
+        add_row.addWidget(self.name_input, 1)
+        add_row.addWidget(self.action_combo)
+        add_row.addWidget(add_btn)
+        v3.addLayout(add_row)
+        lay.addWidget(c3)
+
+        note = QLabel(
+            "说明：禁止规则通过 Windows 防火墙生效（需要管理员权限），被禁止的设备无法访问本机；"
+            "文件分享服务会在应用层再次校验，双保险。"
+        )
+        note.setObjectName("Tiny")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+
+        outer.addWidget(_scroll(inner))
+        self.set_mode(self.access.mode)
+        self.refresh()
+
+    # ------------------------------------------------------------------
+    def _on_mode(self, mode: str) -> None:
+        self.access.set_mode(mode)
+        self.set_mode(mode)
+        self.notice.emit("info", f"权限模式已切换为「{MODE_LABELS[mode]}」。")
+        self.rules_changed.emit()
+
+    def set_mode(self, mode: str) -> None:
+        for m, btn in self.mode_btns.items():
+            on = m == mode
+            btn.setChecked(on)
+            btn.setStyleSheet(_mode_btn_style(on))
+        descs = {
+            MODE_OPEN: "所有设备都可以自由加入并访问本机（游戏、文件分享等）。",
+            MODE_WHITELIST: "只有「允许」名单中的设备可以访问本机，其余设备一律拦截。",
+            "blacklist": "所有设备都可以访问，除非它出现在「禁止」名单中。",
+        }
+        self.mode_desc.setText(descs.get(mode, ""))
+
+    # ------------------------------------------------------------------
+    def set_hosts(self, hosts: list[ScanHost], active: bool) -> None:
+        self._hosts = list(hosts)
+        self._active = active
+        self._render_devices()
+
+    def _render_devices(self) -> None:
+        hosts = self._hosts
+        self.dev_table.setRowCount(len(hosts))
+        for r, h in enumerate(hosts):
+            status = self.access.status_of(h.ip, h.mac or "")
+            name = QTableWidgetItem(h.name or "—")
+            name.setForeground(QColor(theme.TEXT if h.name else theme.MUTED2))
+            ip = QTableWidgetItem(h.ip)
+            ip.setForeground(QColor(theme.ACCENT))
+            mac = QTableWidgetItem(h.mac or "—")
+            mac.setForeground(QColor(theme.TEXT2))
+            perm = QTableWidgetItem("● 允许" if status == "allow" else "● 禁止")
+            perm.setForeground(QColor(theme.OK if status == "allow" else theme.ERR))
+            mono = QFont("Cascadia Mono", 9)
+            ip.setFont(mono)
+            mac.setFont(mono)
+            self.dev_table.setItem(r, 0, name)
+            self.dev_table.setItem(r, 1, ip)
+            self.dev_table.setItem(r, 2, mac)
+            self.dev_table.setItem(r, 3, perm)
+            btn = QPushButton("禁止此设备" if status == "allow" else "允许此设备")
+            btn.setObjectName("Danger" if status == "allow" else "Ghost")
+            btn.setFixedHeight(28)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(
+                lambda _=False, hh=h: self._toggle_device(hh.ip, hh.mac or "", hh.name or "")
+            )
+            wrap = QWidget()
+            wl = QHBoxLayout(wrap)
+            wl.setContentsMargins(8, 0, 8, 0)
+            wl.addWidget(btn)
+            self.dev_table.setCellWidget(r, 4, wrap)
+        has = bool(hosts)
+        self.dev_table.setVisible(has)
+        self.dev_empty.setVisible(not has)
+        if not has:
+            self.dev_empty.setText(
+                "启动热点并扫描后，已加入的设备会出现在这里"
+                if self._active
+                else "热点未启动"
+            )
+
+    def _toggle_device(self, ip: str, mac: str, name: str) -> None:
+        current = self.access.status_of(ip, mac)
+        key = mac or ip
+        label = name or ip
+        if current == "allow":
+            self.access.add(key, "block", name=name, ip=ip)
+            self.notice.emit("warn", f"权限：已禁止 {label}（{ip}）访问本机。")
+        else:
+            if self.access.mode == MODE_WHITELIST:
+                self.access.add(key, "allow", name=name, ip=ip)
+            else:
+                self.access.remove(key)
+            self.notice.emit("ok", f"权限：已允许 {label}（{ip}）访问本机。")
+        self.refresh()
+        self.rules_changed.emit()
+
+    def _on_add_rule(self) -> None:
+        from ..access import looks_like_key
+
+        key = self.key_input.text().strip()
+        if not looks_like_key(key):
+            self.notice.emit("warn", "权限：请输入有效的 IP 地址或 MAC 地址。")
+            return
+        action = "block" if self.action_combo.currentIndex() == 0 else "allow"
+        name = self.name_input.text().strip()
+        self.access.add(key, action, name=name)
+        self.key_input.clear()
+        self.name_input.clear()
+        self.notice.emit(
+            "ok", f"权限：已添加{'禁止' if action == 'block' else '允许'}规则 {key}。"
+        )
+        self.refresh()
+        self.rules_changed.emit()
+
+    def remove_rule(self, key: str) -> None:
+        if self.access.remove(key):
+            self.notice.emit("info", f"权限：已移除规则 {key}。")
+            self.refresh()
+            self.rules_changed.emit()
+
+    # ------------------------------------------------------------------
+    def refresh(self) -> None:
+        rules = self.access.rules
+        self.rule_table.setRowCount(len(rules))
+        mono = QFont("Cascadia Mono", 9)
+        for r, rule in enumerate(rules):
+            key = QTableWidgetItem(rule.key)
+            key.setFont(mono)
+            key.setForeground(QColor(theme.ACCENT))
+            kind = QTableWidgetItem("MAC" if rule.kind == "mac" else "IP")
+            kind.setForeground(QColor(theme.MUTED))
+            action = QTableWidgetItem("禁止" if rule.action == "block" else "允许")
+            action.setForeground(QColor(theme.ERR if rule.action == "block" else theme.OK))
+            name = QTableWidgetItem(rule.name or "—")
+            name.setForeground(QColor(theme.TEXT if rule.name else theme.MUTED2))
+            self.rule_table.setItem(r, 0, key)
+            self.rule_table.setItem(r, 1, kind)
+            self.rule_table.setItem(r, 2, action)
+            self.rule_table.setItem(r, 3, name)
+            rm = QPushButton("移除")
+            rm.setFixedHeight(26)
+            rm.setCursor(Qt.CursorShape.PointingHandCursor)
+            rm.clicked.connect(lambda _=False, k=rule.key: self.remove_rule(k))
+            wrap = QWidget()
+            wl = QHBoxLayout(wrap)
+            wl.setContentsMargins(8, 0, 8, 0)
+            wl.addWidget(rm)
+            self.rule_table.setCellWidget(r, 4, wrap)
+        self.rule_table.setVisible(bool(rules))
+
+        applied = self.access.applied_count()
+        self.enforce_pill.set_kind(
+            "error" if applied else "neutral",
+            f"已拦截 {applied} 台设备" if applied else "拦截规则 0 条",
+        )
+        from .. import native
+
+        admin = native.is_admin()
+        self.admin_pill.set_kind("ok" if admin else "warn", "管理员权限" if admin else "需要管理员")
+        self._render_devices()
+
+
+# ===========================================================================
+class TransferPage(QWidget):
+    """LAN file sharing control surface (文件传输)."""
+
+    notice = Signal(str, str)  # level, message -> LogBus
+    start_requested = Signal()
+    stop_requested = Signal()
+    folder_changed = Signal(str)
+    auto_changed = Signal(bool)
+
+    def __init__(self, cfg: Config, share, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.cfg = cfg
+        self.share = share
+        self._url = ""
+        self._timer = QTimer(self)
+        self._timer.setInterval(5000)
+        self._timer.timeout.connect(self.refresh_files)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 6, 12)
+        inner = QWidget()
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(0, 0, 0, 12)
+        lay.setSpacing(16)
+        lay.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        # -------------------------------------------------------- service
+        c1 = Card()
+        v1 = QVBoxLayout(c1)
+        v1.setContentsMargins(22, 18, 22, 20)
+        v1.setSpacing(12)
+        head = QHBoxLayout()
+        head.addWidget(_title_row("共享服务", "同一局域网内浏览器即可访问，无需安装客户端"))
+        head.addStretch(1)
+        self.state_pill = Pill("未启动", "neutral")
+        head.addWidget(self.state_pill)
+        v1.addLayout(head)
+
+        self.url_row = InfoRow("访问地址", "—", copyable=True, mono=True)
+        v1.addWidget(self.url_row)
+
+        ctl = QHBoxLayout()
+        ctl.setSpacing(10)
+        self.toggle_btn = QPushButton("启动共享")
+        self.toggle_btn.setObjectName("Primary")
+        self.toggle_btn.setFixedHeight(36)
+        self.toggle_btn.setMinimumWidth(130)
+        self.toggle_btn.clicked.connect(self._on_toggle)
+        self.open_btn = QPushButton("打开共享目录")
+        self.open_btn.setObjectName("Ghost")
+        self.open_btn.setFixedHeight(36)
+        self.open_btn.clicked.connect(self._on_open_folder)
+        self.pick_btn = QPushButton("更换目录")
+        self.pick_btn.setObjectName("Ghost")
+        self.pick_btn.setFixedHeight(36)
+        self.pick_btn.clicked.connect(self._on_pick_folder)
+        ctl.addWidget(self.toggle_btn)
+        ctl.addWidget(self.open_btn)
+        ctl.addWidget(self.pick_btn)
+        ctl.addStretch(1)
+        self.qr = QLabel()
+        self.qr.setFixedSize(132, 132)
+        self.qr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.qr.setStyleSheet(
+            "background:#ffffff;border:1px solid #1d2b3a;border-radius:10px;padding:6px"
+        )
+        self.qr.hide()
+        ctl.addWidget(self.qr, 0, Qt.AlignmentFlag.AlignTop)
+        v1.addLayout(ctl)
+
+        self.folder_row = InfoRow("共享目录", str(self.share.folder), copyable=False, mono=False)
+        v1.addWidget(self.folder_row)
+
+        auto_row = QHBoxLayout()
+        auto_row.setSpacing(10)
+        auto_label = QLabel("随热点自动启动")
+        auto_label.setObjectName("Muted")
+        self.auto_switch = ToggleSwitch(checked=bool(getattr(self.cfg, "share_enabled", False)))
+        self.auto_switch.toggled.connect(self._on_auto)
+        auto_hint = QLabel("启动局域网时自动开启文件分享")
+        auto_hint.setObjectName("Tiny")
+        auto_row.addWidget(auto_label)
+        auto_row.addWidget(self.auto_switch)
+        auto_row.addWidget(auto_hint)
+        auto_row.addStretch(1)
+        v1.addLayout(auto_row)
+        lay.addWidget(c1)
+
+        # ---------------------------------------------------------- files
+        c2 = Card()
+        v2 = QVBoxLayout(c2)
+        v2.setContentsMargins(18, 12, 18, 14)
+        v2.setSpacing(8)
+        bar = QHBoxLayout()
+        bar.setSpacing(10)
+        bar.addWidget(_title_row("共享文件"))
+        bar.addStretch(1)
+        self.add_btn = QPushButton("添加文件")
+        self.add_btn.setObjectName("Primary")
+        self.add_btn.setFixedHeight(30)
+        self.add_btn.clicked.connect(self._on_add_files)
+        self.refresh_btn = QPushButton("刷新")
+        self.refresh_btn.setObjectName("Ghost")
+        self.refresh_btn.setFixedHeight(30)
+        self.refresh_btn.clicked.connect(self.refresh_files)
+        bar.addWidget(self.refresh_btn)
+        bar.addWidget(self.add_btn)
+        v2.addLayout(bar)
+
+        self.file_table = QTableWidget(0, 4)
+        self.file_table.setHorizontalHeaderLabels(["文件名", "大小", "修改时间", "操作"])
+        self.file_table.verticalHeader().setVisible(False)
+        self.file_table.setShowGrid(False)
+        self.file_table.setAlternatingRowColors(True)
+        self.file_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.file_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.file_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        fh = self.file_table.horizontalHeader()
+        fh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for col, w in ((1, 96), (2, 140), (3, 170)):
+            fh.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
+            self.file_table.setColumnWidth(col, w)
+        self.file_table.verticalHeader().setDefaultSectionSize(42)
+        v2.addWidget(self.file_table, 1)
+
+        self.file_empty = QLabel("共享目录还是空的 — 点击「添加文件」，或让朋友从网页上传")
+        self.file_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.file_empty.setObjectName("Muted")
+        v2.addWidget(self.file_empty)
+        lay.addWidget(c2, 1)
+
+        note = QLabel(
+            "提示：网页端支持拖拽上传、批量下载与删除；被权限管理禁止的设备会看到 403 页面。"
+        )
+        note.setObjectName("Tiny")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+
+        outer.addWidget(_scroll(inner))
+        self.set_stopped()
+        self.refresh_files()
+
+    # ------------------------------------------------------------------
+    def _on_toggle(self) -> None:
+        if self.share.running:
+            self.stop_requested.emit()
+        else:
+            self.start_requested.emit()
+
+    def _on_auto(self, value: bool) -> None:
+        self.cfg.share_enabled = value
+        try:
+            self.cfg.save()
+        except Exception:
+            pass
+        self.auto_changed.emit(value)
+
+    def _on_open_folder(self) -> None:
+        try:
+            import os
+
+            os.startfile(str(self.share.folder))
+        except Exception as exc:  # noqa: BLE001
+            self.notice.emit("error", f"无法打开目录：{exc}")
+
+    def _on_pick_folder(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "选择共享目录", str(self.share.folder))
+        if path:
+            self.folder_changed.emit(path)
+
+    def _on_add_files(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(self, "选择要共享的文件", "")
+        if not paths:
+            return
+        n = self.share.add_files(paths)
+        if n:
+            self.notice.emit("ok", f"文件分享：已加入 {n} 个文件。")
+        self.refresh_files()
+
+    # ------------------------------------------------------------------
+    def set_running(self, url: str) -> None:
+        self._url = url
+        self.state_pill.set_kind("ok", "● 运行中")
+        self.toggle_btn.setText("停止共享")
+        self.toggle_btn.setObjectName("Danger")
+        self.toggle_btn.style().unpolish(self.toggle_btn)
+        self.toggle_btn.style().polish(self.toggle_btn)
+        self.url_row.set_value(url)
+        self._show_qr(url)
+        self.qr.show()
+        self.folder_row.set_value(str(self.share.folder))
+        self._timer.start()
+        self.refresh_files()
+
+    def set_stopped(self) -> None:
+        self._url = ""
+        self._timer.stop()
+        self.state_pill.set_kind("neutral", "未启动")
+        self.toggle_btn.setText("启动共享")
+        self.toggle_btn.setObjectName("Primary")
+        self.toggle_btn.style().unpolish(self.toggle_btn)
+        self.toggle_btn.style().polish(self.toggle_btn)
+        self.url_row.set_value("—")
+        self.qr.hide()
+        self.refresh_files()
+
+    def set_folder(self, path: str) -> None:
+        self.folder_row.set_value(path)
+
+    def _show_qr(self, url: str) -> None:
+        try:
+            import io as _io
+
+            import qrcode
+            from PIL import Image
+            from qrcode.image.pil import PilImage
+
+            qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=8, border=2)
+            qr.add_data(url)
+            qr.make(fit=True)
+            img = qr.make_image(image_factory=PilImage, fill_color="#0b1220", back_color="#ffffff").convert("RGB")
+            img = img.resize((116, 116), Image.Resampling.NEAREST)
+            buf = _io.BytesIO()
+            img.save(buf, format="PNG")
+            pm = QPixmap()
+            pm.loadFromData(buf.getvalue(), "PNG")
+            self.qr.setPixmap(pm)
+        except Exception:
+            self.qr.clear()
+
+    # ------------------------------------------------------------------
+    def refresh_files(self) -> None:
+        files = self.share.list_files()
+        self.file_table.setRowCount(len(files))
+        mono = QFont("Cascadia Mono", 9)
+        for r, f in enumerate(files):
+            name = QTableWidgetItem(f["name"])
+            name.setForeground(QColor(theme.TEXT))
+            size = QTableWidgetItem(f["human"])
+            size.setForeground(QColor(theme.MUTED))
+            when = QTableWidgetItem(f["mtime"])
+            when.setForeground(QColor(theme.MUTED2))
+            self.file_table.setItem(r, 0, name)
+            self.file_table.setItem(r, 1, size)
+            self.file_table.setItem(r, 2, when)
+            ops = QWidget()
+            ol = QHBoxLayout(ops)
+            ol.setContentsMargins(8, 0, 8, 0)
+            ol.setSpacing(6)
+            link = QPushButton("复制链接")
+            link.setFixedHeight(26)
+            link.setCursor(Qt.CursorShape.PointingHandCursor)
+            link.clicked.connect(lambda _=False, n=f["name"]: self._copy_link(n))
+            rm = QPushButton("删除")
+            rm.setFixedHeight(26)
+            rm.setCursor(Qt.CursorShape.PointingHandCursor)
+            rm.clicked.connect(lambda _=False, n=f["name"]: self._delete_file(n))
+            ol.addWidget(link)
+            ol.addWidget(rm)
+            self.file_table.setCellWidget(r, 3, ops)
+        has = bool(files)
+        self.file_table.setVisible(has)
+        self.file_empty.setVisible(not has)
+        if not has:
+            self.file_empty.setText(
+                "共享目录还是空的 — 点击「添加文件」，或让朋友从网页上传"
+                if self.share.running
+                else "启动共享服务后，局域网设备即可上传 / 下载文件"
+            )
+
+    def _copy_link(self, name: str) -> None:
+        if not self._url:
+            self.notice.emit("warn", "文件分享尚未启动。")
+            return
+        import urllib.parse
+
+        from PySide6.QtWidgets import QApplication
+
+        link = self._url.rstrip("/") + "/d/" + urllib.parse.quote(name)
+        QApplication.clipboard().setText(link)
+        self.notice.emit("ok", f"已复制下载链接：{name}")
+
+    def _delete_file(self, name: str) -> None:
+        ans = QMessageBox.question(
+            self,
+            "删除文件",
+            f"确定从共享目录删除「{name}」吗？\n局域网内所有设备都将无法再下载它。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if ans == QMessageBox.StandardButton.Yes:
+            if self.share.remove_file(name):
+                self.notice.emit("info", f"文件分享：已删除 {name}。")
+            self.refresh_files()

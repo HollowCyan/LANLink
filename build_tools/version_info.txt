@@ -1,8 +1,8 @@
 # UTF-8
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 1, 0, 0),
-    prodvers=(1, 1, 0, 0),
+    filevers=(1, 2, 0, 0),
+    prodvers=(1, 2, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -17,12 +17,12 @@ VSVersionInfo(
           '080404b0',
           [StringStruct('CompanyName', 'LANLink'),
            StringStruct('FileDescription', 'LANLink · 局域网直连'),
-           StringStruct('FileVersion', '1.1.0.0'),
+           StringStruct('FileVersion', '1.2.0.0'),
            StringStruct('InternalName', 'LANLink'),
-           StringStruct('LegalCopyright', '© 2026 fly_space_why (fly_space_why@163.com). MIT License.'),
+           StringStruct('LegalCopyright', '© 2027 fly_space_why (fly_space_why@163.com). MIT License.'),
            StringStruct('OriginalFilename', 'LANLink.exe'),
            StringStruct('ProductName', 'LANLink 局域网直连'),
-           StringStruct('ProductVersion', '1.1.0.0')])
+           StringStruct('ProductVersion', '1.2.0.0')])
       ]),
     VarFileInfo([VarStruct('Translation', [2052, 1200])])
   ]

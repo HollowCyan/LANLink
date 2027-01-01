@@ -5,7 +5,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-2dd4bf.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-5b9dff.svg)
-![Version](https://img.shields.io/badge/version-1.1.0-34d399.svg)
+![Version](https://img.shields.io/badge/version-1.2.0-34d399.svg)
 
 **作者：fly_space_why　·　fly_space_why@163.com**
 
@@ -36,6 +36,12 @@ LANLink 是一个 Windows 桌面工具：它把电脑的无线网卡变成独立
 - **游戏级性能优化**（v1.1.0 新增）：启动热点时自动关闭无线网卡省电、启用驱动
   吞吐加速、切换高性能电源计划、调优 TCP 协议栈——直接解决 Minecraft 等游戏
   联机「玩着玩着被踢出 / Timed out」的问题，停止热点后自动还原。
+- **权限管理**（v1.2.0 新增）：开放 / 白名单 / 黑名单三种访问模式，按设备
+  （优先 MAC，跨 DHCP 变更依然有效）一键禁止或允许；禁止规则通过 Windows
+  防火墙入站拦截生效，文件分享服务在应用层二次校验，双保险。
+- **文件传输**（v1.2.0 新增）：内置局域网 HTTP 文件共享，任何设备用浏览器打开
+  `http://主机:8765/` 即可拖拽上传、批量下载、删除文件——无需安装客户端；
+  自动生成访问二维码，支持随热点自动启动、自定义共享目录。
 - **多网卡选择**：检测到多块无线网卡时可在界面中选择；启动时自动临时停用
   其它无线网卡，确保热点绑定到所选网卡，停止后自动恢复。
 - **三层隔离保障**：
@@ -54,6 +60,10 @@ LANLink 是一个 Windows 桌面工具：它把电脑的无线网卡变成独立
 | 在线设备 | 设置 |
 | --- | --- |
 | ![设备](docs/screenshots/devices.png) | ![设置](docs/screenshots/settings.png) |
+
+| 权限管理 | 文件传输 |
+| --- | --- |
+| ![权限](docs/screenshots/access.png) | ![传输](docs/screenshots/transfer.png) |
 
 | 运行日志 | 帮助 |
 | --- | --- |
@@ -178,6 +188,8 @@ LANLink/
 │  ├─ wifi.py                 Wi-Fi Direct 热点引擎与隔离、优化步骤编排
 │  ├─ perf.py                 性能优化（省电/电源计划/TCP，全部可还原）
 │  ├─ config.py               配置、校验、开机自启
+│  ├─ access.py               权限管理（开放/白名单/黑名单、规则、防火墙拦截）
+│  ├─ transfer.py             文件传输（内置 HTTP 共享服务与网页端）
 │  ├─ logbus.py               线程安全日志总线
 │  └─ ui/                     PySide6 界面（主题、组件、页面、主窗口）
 ├─ build_tools/
@@ -228,7 +240,7 @@ python build_tools/build_exe.py
 # 以管理员身份运行，启动热点、执行性能优化、检查隔离项、扫描、停止并输出 JSON 报告
 LANLink.exe --self-test report.json
 
-# 启动演示热点并把 5 个页面截图到目录
+# 启动演示热点并把 7 个页面截图到目录
 LANLink.exe --shots shots --demo
 ```
 
@@ -262,4 +274,4 @@ LANLink.exe --shots shots --demo
 - **仓库**：https://github.com/HollowCyan/LANLink
 - **许可证**：[MIT](LICENSE) © 2026 fly_space_why
 
-**LANLink v1.1.0** · Windows 10/11 · PySide6 + Win32 + Wi-Fi Direct
+**LANLink v1.2.0** · Windows 10/11 · PySide6 + Win32 + Wi-Fi Direct
